@@ -1,0 +1,52 @@
+{
+  "freeze_status": "FROZEN",
+  "freeze_timestamp": "2026-11-16T15:53:45.120507",
+  "cohort_name": "MIMIC-IV Rule 2B Positive AMI Prediction Cohort",
+  "description": "Frozen positive cohort containing 1,738 unique patients with eligible index 12-lead ECG recordings acquired 48 hours to 30 days prior to a verified acute myocardial infarction event.",
+  "patient_count": 1738,
+  "unique_ecg_count": 1738,
+  "eligibility_criteria": {
+    "prediction_horizon_days": 30.0,
+    "min_lead_time_hours": 48.0,
+    "max_lead_time_hours": 720.0,
+    "selection_rule": "Rule 2B (latest eligible ECG per patient prior to 48h lead-time buffer)"
+  },
+  "agreed_tier_counts": {
+    "Tier 1 (Strict Incident Subgroup)": 450,
+    "Tier 2A (Recurrent Clean Subgroup)": 160,
+    "Tier 2B (Outpatient Incident)": 317,
+    "Tier 2C (Outpatient Recurrent)": 136,
+    "Tier 3 (Secondary Encounter AMI)": 253,
+    "Exclusion A (Primary Encounter AMI)": 421,
+    "Exclusion B (Ambiguous Linkage)": 1,
+    "Total": 1738
+  },
+  "derived_cohort_counts": {
+    "primary_operational_cohort": 1063,
+    "confirmed_no_ami_subgroup": 610,
+    "extended_sensitivity_cohort_1316": 1316,
+    "metadata_resolved_variant_1317": 1317,
+    "strict_subgroup": 450
+  },
+  "validation_summary": {
+    "patient_uniqueness": "PASSED (1738 / 1738 unique subject_ids)",
+    "study_uniqueness": "PASSED (1738 / 1738 unique index_study_ids)",
+    "lead_time_range_check": "PASSED (all 48.0h <= lead_time <= 720.0h)",
+    "temporal_sequence_check": "PASSED (all index_ecg_time < target_event_time)",
+    "tier_sum_check": "PASSED (sum of mutually exclusive tiers == 1738)"
+  },
+  "source_files": {
+    "revised_ami_ecg_cohort_rule2b.csv": "7ec00b81bd3e6846a0e2744dc26810961f08804c94c0e893e49462106310d28f",
+    "rule2b_corrected_classification.csv": "d85b6ae541d0bd05f8374e871a0b9256cd7eb8d40525741dd385fbd9a2c76915",
+    "lead48_ecg_event_deduplication.csv": "7ad1597351e84cf7c2546db178921b7db6d7ce859234f813d3d7616b8cdc863d",
+    "ami_candidate_events.csv": "37d998b02bf6e57ec3fe543777fb36437aafadcfcaeab14cc7510fdcec7f4199",
+    "records_w_diag_icd10.csv": "834586ff4f34e96c07e05e4828053b21347a18bb4fd86c2d961ebce47dafd260"
+  },
+  "target_files": {
+    "positive_cohort_manifest.csv": "77a385b452587595a00a111ace34497ba6f274adaed38667cd6e0ffba242eea3",
+    "positive_cohort_summary.csv": "8d8b376a9c2edc23d1f9cf7af77a79860d17973030f9961cc3332694b695c64d",
+    "reconciliation_log.md": "06b1a4fad06d3ba58bb5c78265b9f77a1e62caaaf9c91ad8a7c19a45a2b2b481"
+  },
+  "script_version": "freeze_positive_cohort.py v1.0",
+  "reproduction_command": "python3 <WORKSPACE_ROOT>/ami_ecg_screening/freeze_positive_cohort.py"
+}

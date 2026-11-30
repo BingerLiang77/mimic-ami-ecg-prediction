@@ -1,0 +1,10 @@
+population_group,category_code,n_patients,pct_of_mimic_ecg,status,clinical_methodological_definition
+Eligible Negative Candidate Pool,eligible_negative_pool,91361,56.62,INCLUDED IN NEGATIVE POOL,"Patients with >=1 valid index ECG without AMI in 0-30d, without death in 0-30d, and either >=90d subsequent activity or confirmed endpoint (delayed AMI / death in 31-90d)"
+Eligible Subgroup: Sustained Negative 90d,sustained_negative_90d,83484,51.74,INCLUDED (Primary Subgroup),"No AMI within 90 days post-ECG, no death within 90 days, documented subsequent MIMIC activity >=90 days"
+Eligible Subgroup: Death Days 31-90,death_day31_90,7598,4.71,INCLUDED (Competing Death Subgroup),"Surviving and free of AMI throughout the 30-day primary prediction window, followed by documented all-cause death between days 31 and 90"
+Eligible Subgroup: Delayed AMI Days 31-90,delayed_ami_31_90d,279,0.17,INCLUDED (Delayed Outcome Subgroup),"Free of AMI in the primary 30-day window, followed by documented acute AMI between days 31 and 90"
+Excluded: Competing Risk Death Before Day 30,death_before_30d_competing,4361,2.7,EXCLUDED,Died within 30 days after candidate ECG without documented AMI; terminates observation prior to 30d primary horizon (competing risk)
+Excluded: Insufficient Subsequent Activity <90 Days,insufficient_activity_lt_90d,63014,39.05,EXCLUDED,Latest recorded healthcare activity in MIMIC occurs <90 days after ECG; right-censored without verifiable long-term observation
+Excluded: Acute AMI Within 30 Days on All ECGs,all_ecgs_ami_within_30d,878,0.54,EXCLUDED,"Patient experienced acute AMI, but all recorded ECGs were within 48h lead-time buffer (acute presentation) or within 30d prior to AMI"
+Excluded: Frozen Positive Cohort (Rule 2B),frozen_positive_cohort_rule2b,1738,1.08,EXCLUDED (FROZEN POSITIVE),Adjudicated positive cohort with eligible pre-event ECG (lead time 48h-30d) prior to AMI event; strictly preserved
+Total MIMIC-IV-ECG Population,total_mimic_iv_ecg_population,161352,100.0,TOTAL CLOSED POPULATION,"Exact sum: 91,361 (Eligible) + 4,361 (Death <30d) + 63,014 (Activity <90d) + 878 (AMI <30d) + 1,738 (Frozen Positive) == 161,352"

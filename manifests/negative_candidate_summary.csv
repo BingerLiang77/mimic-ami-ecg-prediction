@@ -1,0 +1,29 @@
+metric_group,metric_name,negative_pool_n,negative_pool_pct,positive_primary_n,positive_primary_pct
+Cohort Size,Total Patients (Unique Subject IDs),91361,100.0%,1063,100.0%
+Outcome Subgroups,Sustained Negative 90d,83484,91.38%,0,0.0%
+Outcome Subgroups,Death Days 31-90,7598,8.32%,0,0.0%
+Outcome Subgroups,Delayed AMI Days 31-90,279,0.31%,0,0.0%
+Outcome Subgroups,Target AMI within 30d (Positive Outcome),0,0.0%,1063,100.0%
+Demographics,Sex: Female,48952,53.58%,428,40.26%
+Demographics,Sex: Male,42409,46.42%,635,59.74%
+Demographics,Mean Age at Index ECG (years),61.1,—,72.6,—
+Anchor Year Group,Anchor Year: 2008 - 2010,37681,41.24%,588,55.32%
+Anchor Year Group,Anchor Year: 2011 - 2013,22804,24.96%,222,20.88%
+Anchor Year Group,Anchor Year: 2014 - 2016,18840,20.62%,155,14.58%
+Anchor Year Group,Anchor Year: 2017 - 2019,10657,11.66%,98,9.22%
+Anchor Year Group,Anchor Year: 2020 - 2022,1370,1.50%,0,0.00%
+Anchor Year Group,Anchor Year: Unknown (Outpatient ECG),9,0.01%,0,0.00%
+Care Setting,Inpatient Admission,37050,40.55%,610,57.38%
+Care Setting,Emergency Department (ED),11357,12.43%,0,0.0%
+Care Setting,Outpatient / Ambulatory,42954,47.02%,453,42.62%
+Baseline Comorbidities (Pre-Index),Coronary Artery Disease (CAD),12788,14.00%,539,50.71%
+Baseline Comorbidities (Pre-Index),Hypertension,32841,35.95%,725,68.20%
+Baseline Comorbidities (Pre-Index),Diabetes Mellitus,14462,15.83%,434,40.83%
+Baseline Comorbidities (Pre-Index),Heart Failure,9761,10.68%,416,39.13%
+Baseline Comorbidities (Pre-Index),Atrial Fibrillation,9951,10.89%,269,25.31%
+Baseline Comorbidities (Pre-Index),Documented Prior AMI History,6940,7.60%,395,37.16%
+Historical ECGs (12m Lookback),0 Prior ECGs in 12m,41315,45.22%,214,20.13%
+Historical ECGs (12m Lookback),1 Prior ECG in 12m,18953,20.75%,133,12.51%
+Historical ECGs (12m Lookback),2 Prior ECGs in 12m,10110,11.07%,91,8.56%
+Historical ECGs (12m Lookback),3-4 Prior ECGs in 12m,9774,10.70%,159,14.96%
+Historical ECGs (12m Lookback),5+ Prior ECGs in 12m,11209,12.27%,466,43.84%

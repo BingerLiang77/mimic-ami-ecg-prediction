@@ -1,0 +1,73 @@
+{
+  "pipeline_name": "MIMIC-IV-ECG Patient-Level Stratified Negative Sampling & Dataset Construction",
+  "timestamp": "2026-11-16T19:46:30.573929",
+  "random_seed": 42,
+  "input_cohorts": {
+    "frozen_positive_cohort_manifest": "<WORKSPACE_ROOT>/ami_ecg_screening/frozen_rule2b_positive_cohort/positive_cohort_manifest.csv",
+    "frozen_negative_candidate_pool": "<WORKSPACE_ROOT>/ami_ecg_screening/frozen_negative_candidate_cohort/negative_candidate_pool.csv",
+    "positive_primary_patients": 1063,
+    "negative_candidate_pool_patients": 91361
+  },
+  "sampling_design": {
+    "case_control_ratio": "1:10",
+    "matching_approach": "Constrained Stratified Frequency Matching",
+    "primary_matching_strata": "age_group (18-49, 50-59, 60-69, 70-79, >=80) x gender (F, M) [10 cells]",
+    "secondary_balancing_variables": [
+      "care_setting (inpatient, ed, outpatient)",
+      "anchor_year_group"
+    ],
+    "unmatched_preserved_variables": [
+      "cad",
+      "hypertension",
+      "diabetes",
+      "heart_failure",
+      "atrial_fibrillation",
+      "prior_ami",
+      "historical_ecg_count_12m"
+    ]
+  },
+  "partition_sizes": {
+    "positive_primary": {
+      "train": 744,
+      "validation": 159,
+      "test": 160,
+      "total": 1063
+    },
+    "negative_candidate_pool": {
+      "train": 63955,
+      "validation": 13703,
+      "test": 13703,
+      "total": 91361
+    },
+    "sampled_negative_1_10": {
+      "train": 7440,
+      "validation": 1590,
+      "test": 1600,
+      "total": 10630
+    },
+    "final_1_10_cohorts": {
+      "train": 8184,
+      "validation": 1749,
+      "test": 1760,
+      "total": 11693
+    },
+    "natural_prevalence_test_cohort": {
+      "positives": 160,
+      "negatives": 13703,
+      "total": 13863,
+      "prevalence_pct": 1.154
+    }
+  },
+  "negative_outcome_subgroups_sampled": {
+    "sustained_negative_90d": 9716,
+    "death_day31_90": 883,
+    "delayed_ami_31_90d": 31,
+    "total": 10630
+  },
+  "validation_assertions": {
+    "patient_uniqueness": "PASSED (all datasets have strictly 1 index ECG per unique subject_id)",
+    "positive_negative_separation": "PASSED (zero overlap between positive and negative patients)",
+    "partition_disjointness": "PASSED (zero overlap across train, validation, and test partitions)",
+    "exact_1_10_ratio": "PASSED (exact 1:10.00 across train, validation, and test partitions)"
+  }
+}
