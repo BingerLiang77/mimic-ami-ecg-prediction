@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+"""
+Train the 1D ResNet-18 baseline on frozen `waveform_preprocessed_v1` (`train.h5` + `validation.h5`).
+
+Works identically on Google Colab GPU and local machines.
+Saves checkpoints (`best_model.pt`, `final_model.pt`), `training_log.csv`,
+`validation_metrics.json`, `config.yaml`, `environment.txt`, and `run_metadata.json`
+to `$ECG_EXP_ROOT/<experiment_name>/` (e.g., Google Drive).
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import random
+import sys
+from typing import Any, Dict, Optional
+
+REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
+
+import numpy as np
+import torch
+import yaml
+
+from scripts.experiment_utils import init_experiment_dir
+from scripts.verify_dataset import verify_dataset_package
+from src.data import build_dev_dataloaders
+from src.models import build_model
+from src.training import BaselineTrainer, select_torch_device
+
+
+def seed_everything(seed: int) -> None:
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+
+
+def run_training(
+    config_path: str = "configs/baseline_resnet18.yaml",
+    data_dir: Optional[str] = None,
+    exp_root: Optional[str] = None,
+    exp_name: Optional[str] = None,
+    epochs: Optional[int] = None,
+    batch_size: Optional[int] = None,
+    seed: Optional[int] = None,
+    skip_waveform_scan: bool = True,
+) -> Dict[str, Any]:
+    with open(config_path, "r", encoding="utf-8") as f:
+        cfg = yaml.safe_load(f)
+
+    resolved_data_dir = data_dir or os.environ.get("ECG_DATA_DIR") or cfg["data"]["data_dir"]
+    resolved_exp_root = exp_root or os.environ.get("ECG_EXP_ROOT") or cfg["output"]["experiments_root"]
+    resolved_exp_name = exp_name or os.environ.get("ECG_EXP_NAME") or cfg["experiment"]["name"]
+    resolved_seed = int(seed if seed is not None else os.environ.get("ECG_SEED", cfg["experiment"]["seed"]))
+
+    cfg["data"]["data_dir"] = os.path.abspath(resolved_data_dir)
+    cfg["output"]["experiments_root"] = os.path.abspath(resolved_exp_root)
+    cfg["experiment"]["name"] = resolved_exp_name
+    cfg["experiment"]["seed"] = resolved_seed
+    if epochs is not None:
+        cfg["training"]["epochs"] = int(epochs)
+    if batch_size is not None:
+        cfg["dataloader"]["batch_size"] = int(batch_size)
+
+    seed_everything(resolved_seed)
+    device = select_torch_device()
+    print(f"Using compute device: {device}")
+
+    manifest_rel = cfg["data"].get("checksum_manifest", "manifests/SHA256SUMS.txt")
+    manifest_path = manifest_rel if os.path.isabs(manifest_rel) else os.path.join(REPO_ROOT, manifest_rel)
+    ver_summary = verify_dataset_package(
+        data_dir=cfg["data"]["data_dir"],
+        manifest_path=manifest_path,
+        scan_waveforms=not skip_waveform_scan,
+    )
+
+    exp_dir = init_experiment_dir(
+        experiments_root=cfg["output"]["experiments_root"],
+        experiment_name=resolved_exp_name,
+        config=cfg,
+        repo_dir=REPO_ROOT,
+        dataset_version=cfg["data"]["dataset_version"],
+        seed=resolved_seed,
+        extra_metadata={"dataset_verification": ver_summary},
+    )
+    print(f"Experiment output directory: {exp_dir}")
+
+    dl_cfg = cfg["dataloader"]
+    train_loader, val_loader = build_dev_dataloaders(
+        data_dir=cfg["data"]["data_dir"],
+        batch_size=int(dl_cfg.get("batch_size", 64)),
+        eval_batch_size=int(dl_cfg.get("eval_batch_size", 128)),
+        num_workers=int(dl_cfg.get("num_workers", 2)),
+        pin_memory=bool(dl_cfg.get("pin_memory", True)) and (device.type == "cuda"),
+        normalize=str(cfg["data"].get("normalize", "none")),
+        seed=resolved_seed,
+    )
+
+    model = build_model(cfg["model"])
+    n_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    print(f"Initialized {cfg['model']['architecture']} with {n_params:,} trainable parameters.")
+
+    trainer = BaselineTrainer(
+        model=model,
+        train_loader=train_loader,
+        val_loader=val_loader,
+        config=cfg,
+        exp_dir=exp_dir,
+        device=device,
+    )
+    best_val = trainer.fit()
+    print(f"Training completed. Best validation AUROC={best_val.get('metrics', {}).get('auroc')} at epoch {best_val.get('best_epoch')}.")
+    return best_val
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Train 1D ResNet-18 baseline on waveform_preprocessed_v1.")
+    parser.add_argument("--config", default=os.path.join(REPO_ROOT, "configs/baseline_resnet18.yaml"))
+    parser.add_argument("--data-dir", default=None, help="Path to waveform_preprocessed_v1 directory.")
+    parser.add_argument("--exp-root", default=None, help="Root directory for experiment outputs (e.g., Google Drive).")
+    parser.add_argument("--exp-name", default=None, help="Experiment subdirectory name.")
+    parser.add_argument("--epochs", type=int, default=None)
+    parser.add_argument("--batch-size", type=int, default=None)
+    parser.add_argument("--seed", type=int, default=None)
+    parser.add_argument("--full-waveform-scan", action="store_true", help="Also scan all HDF5 chunks before training.")
+    args = parser.parse_args()
+
+    run_training(
+        config_path=args.config,
+        data_dir=args.data_dir,
+        exp_root=args.exp_root,
+        exp_name=args.exp_name,
+        epochs=args.epochs,
+        batch_size=args.batch_size,
+        seed=args.seed,
+        skip_waveform_scan=not args.full_waveform_scan,
+    )
+
+
+if __name__ == "__main__":
+    main()

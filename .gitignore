@@ -1,11 +1,18 @@
-# MIMIC source data & credentialed datasets
+# MIMIC source data & credentialed datasets (NEVER commit or track via Git / Git LFS)
 mimic_data/
 mimic-iv/
 mimic-iv-ecg/
 mimic-iv-ecg-ext-icd-diagnostic-labels/
 mimic-iv-ext-note-extract/
+google_drive_upload/
+backups/
+waveform_prototype/
+waveform_full/
+waveform_preprocessed/
+waveform_preprocessed_v*/
+data/
 
-# Raw WFDB & processed waveform / tensor / model artifacts
+# Raw WFDB, processed waveform archives, tensors, and model checkpoints
 *.hea
 *.dat
 *.wfdb
@@ -27,7 +34,15 @@ mimic-iv-ext-note-extract/
 *.arrow
 *.zarr
 
-# Authoritative frozen & intermediate patient-level cohort CSVs
+# Experiment outputs, checkpoints, and run artifacts
+experiments/
+checkpoints/
+outputs/
+runs/
+wandb/
+lightning_logs/
+
+# Restricted & intermediate patient-level CSVs
 **/positive_cohort_manifest.csv
 **/negative_candidate_pool.csv
 **/positive_cohort_primary.csv
@@ -37,6 +52,12 @@ mimic-iv-ext-note-extract/
 **/validation_cohort.csv
 **/test_cohort.csv
 **/natural_prevalence_test_cohort.csv
+**/preprocessed_metadata.csv
+**/preprocessing_qc_manifest.csv
+**/excluded_67_ecgs.csv
+**/nan_topology.csv
+**/long_nan_ecg_review.csv
+**/long_nan_segments_detail.csv
 **/ami_candidate_events.csv
 **/ami_pre_event_ecgs.csv
 **/event_time_anchor_validation.csv
@@ -50,7 +71,7 @@ mimic-iv-ext-note-extract/
 **/troponin.csv
 **/labevents.csv
 
-# Local cohort output directories if symlinked or generated locally
+# Local cohort directories
 frozen_rule2b_positive_cohort/
 frozen_negative_candidate_cohort/
 negative_cohort_pool/
@@ -58,7 +79,7 @@ sampled_cohort_1_10/
 revised_cohort_inclusion/
 corrected_encounter_validation/
 
-# Databases, spreadsheets, and logs that may contain patient-level records
+# Databases, spreadsheets, archives, logs, and temporary files
 *.db
 *.sqlite
 *.sqlite3
@@ -68,17 +89,20 @@ corrected_encounter_validation/
 *.gz
 *.zip
 *.tar
+*.enc
+*.passphrase
 *.log
 logs/
 scratch/
 tmp/
 
-# Secrets, credentials, and local environments
+# Secrets, credentials, Jupyter checkpoints, and local environments
 .env
 .env.*
 *.pem
 *.key
 *credentials*.json
+.ipynb_checkpoints/
 .venv/
 venv/
 __pycache__/
