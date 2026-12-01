@@ -43,43 +43,45 @@ from sklearn.metrics import average_precision_score, brier_score_loss, roc_auc_s
 
 
 @torch.no_grad()
-def _predict_full_natural_test(
+def _predict_full_natural_test_direct(
     model: nn.Module,
-    loader: DataLoader,
+    h5_path: str,
+    batch_size: int,
+    normalize: str,
     device: torch.device,
     use_amp: bool = False,
-) -> Tuple[np.ndarray, np.ndarray, np.ndarray, List[str], np.ndarray]:
-    """Run deterministic eval inference once over natural_test.h5 and return logits, probs, labels, study_ids, h5_indices."""
+) -> Tuple[np.ndarray, np.ndarray]:
+    """
+    Run deterministic eval inference once over natural_test.h5 using direct contiguous
+    HDF5 chunk slices (`waveforms[i0:i1]`), avoiding per-sample Python/DataLoader overhead.
+    """
     model.eval()
     amp_enabled = use_amp and (device.type == "cuda")
 
     all_logits: List[np.ndarray] = []
     all_probs: List[np.ndarray] = []
-    all_labels: List[np.ndarray] = []
-    all_study_ids: List[str] = []
-    all_h5_indices: List[np.ndarray] = []
 
-    for batch in loader:
-        x = batch["waveform"].to(device, non_blocking=True)
-        y = batch["label"]
-        with torch.amp.autocast(device_type="cuda", enabled=amp_enabled):
-            logits = model(x)
-        logits_f32 = logits.float().cpu().numpy()
-        probs_f32 = torch.sigmoid(logits.float()).cpu().numpy()
+    with h5py.File(h5_path, "r") as hf:
+        w = hf["waveforms"]
+        n_total = int(w.shape[0])
+        for i0 in range(0, n_total, batch_size):
+            i1 = min(i0 + batch_size, n_total)
+            sig = np.ascontiguousarray(w[i0:i1], dtype=np.float32)  # (B, 12, 5000)
+            if normalize == "per_lead_zscore":
+                mean = sig.mean(axis=2, keepdims=True)
+                std = sig.std(axis=2, keepdims=True)
+                sig = (sig - mean) / np.maximum(std, 1e-6)
+            x = torch.from_numpy(sig).to(device)
+            with torch.amp.autocast(device_type="cuda", enabled=amp_enabled):
+                logits = model(x)
+            logits_f32 = logits.float().cpu().numpy()
+            probs_f32 = torch.sigmoid(logits.float()).cpu().numpy()
+            all_logits.append(logits_f32)
+            all_probs.append(probs_f32)
+            if (i0 // batch_size) % 20 == 0 or i1 == n_total:
+                print(f"    inference progress: {i1:,}/{n_total:,}", flush=True)
 
-        all_logits.append(logits_f32)
-        all_probs.append(probs_f32)
-        all_labels.append(y.numpy().astype(np.int64))
-        all_study_ids.extend(batch["study_id"])
-        all_h5_indices.append(batch["h5_index"].numpy().astype(np.int64))
-
-    return (
-        np.concatenate(all_logits, axis=0),
-        np.concatenate(all_probs, axis=0),
-        np.concatenate(all_labels, axis=0),
-        all_study_ids,
-        np.concatenate(all_h5_indices, axis=0),
-    )
+    return np.concatenate(all_logits, axis=0), np.concatenate(all_probs, axis=0)
 
 
 def _patient_level_bootstrap_ci(
@@ -292,28 +294,22 @@ def run_locked_test_evaluation(
     model.eval()
     n_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
 
-    # Use num_workers=0 for sequential HDF5 inference to avoid Linux fork/libhdf5 mutex deadlocks
-    print(f"[3/5] Running frozen inference on natural_test (N=13,820, num_workers=0) ...", flush=True)
-    natural_ds = AMIWaveformDataset(
-        data_dir=resolved_data_dir,
-        split="natural_test",
-        normalize=str(cfg["data"].get("normalize", "none")),
-        transform=None,
-        in_memory=False,
-    )
-    natural_loader = DataLoader(
-        natural_ds,
-        batch_size=int(dl_cfg.get("eval_batch_size", 128)),
-        shuffle=False,
-        num_workers=0,
-        pin_memory=bool(dl_cfg.get("pin_memory", True)) and (device.type == "cuda"),
-    )
-
+    # Direct contiguous HDF5 slice inference (2 exact 64-ECG chunks per batch, zero DataLoader/fork overhead)
+    eval_bs = int(dl_cfg.get("eval_batch_size", 128))
+    norm_mode = str(cfg["data"].get("normalize", "none"))
     use_amp = bool(cfg.get("training", {}).get("use_amp", True)) and (device.type == "cuda")
-    logits_nat, probs_nat, labels_nat, sids_nat, h5idx_nat = _predict_full_natural_test(
-        model=model, loader=natural_loader, device=device, use_amp=use_amp
+    print(f"[3/5] Running frozen inference on natural_test (N=13,820, direct HDF5 slices, bs={eval_bs}) ...", flush=True)
+    logits_nat, probs_nat = _predict_full_natural_test_direct(
+        model=model,
+        h5_path=h5_path,
+        batch_size=eval_bs,
+        normalize=norm_mode,
+        device=device,
+        use_amp=use_amp,
     )
-    natural_ds.close()
+    labels_nat = h5_labels
+    sids_nat = h5_sids
+    h5idx_nat = np.arange(len(h5_sids), dtype=np.int64)
     print(f"[4/5] Inference done. Computing metrics + {n_bootstrap}x patient-level bootstrap 95% CIs ...", flush=True)
 
     # 3. Verify inference outputs match HDF5 row-for-row (0 duplicates, 0 omissions)
