@@ -1,0 +1,62 @@
+# Exp #9C: Count-Matched Historical Waveform Ablation
+# Go/No-Go experiment comparing two architecture-matched models whose ONLY intended
+# difference is whether real historical ECG waveforms populate the 512-d context:
+#   - Model A: [index_emb (512), zero_context (512), standardized_count (1)] -> Linear(1025, 256) -> ReLU -> Dropout(0.3) -> Linear(256, 1)
+#   - Model B: [index_emb (512), hist_context (512), standardized_count (1)] -> Linear(1025, 256) -> ReLU -> Dropout(0.3) -> Linear(256, 1)
+# Identical two-stage differential-LR training protocol, identical Baseline #2 Ep 10 init,
+# identical Train-only standardized log1p(historical_ecg_count_12m) joined by subject_id.
+
+experiment:
+  name: exp9c_count_matched_waveform_ablation
+  seed: 42
+  notes: >
+    Exp #9C Go/No-Go Count-Matched Historical Waveform Ablation.
+    Model A (Count-Matched Control, zero historical waveform loading) vs
+    Model B (Full Historical Waveform, exact Exp #8A Cross-Attention).
+    Strictly Dev (Train/Validation) only; zero Held-out Test access.
+
+data:
+  dataset_version: waveform_preprocessed_v1
+  index_data_dir: /content/data/waveform_preprocessed_v1
+  historical_data_dir: /content/data/historical_waveforms_top3
+  patient_manifest_path: /content/data/historical_waveforms_top3/historical_patient_manifest.parquet
+  train_split: train
+  val_split: validation
+  test_splits_locked: true
+
+dataloader:
+  batch_size: 64
+  eval_batch_size: 128
+  num_workers: 2
+  pin_memory: true
+  in_memory: true
+  persistent_workers: true
+  prefetch_factor: 2
+
+model:
+  in_channels: 12
+  base_filters: 64
+  kernel_size: 7
+  time_hidden_dim: 128
+  attn_num_heads: 4
+  attn_dropout: 0.1
+  classifier_hidden_dim: 256
+  classifier_dropout: 0.3
+  init_encoder_checkpoint: /content/drive/MyDrive/mimic_ami_ecg/experiments/resnet18_scratch_v2_no_pos_weight/best_model.pt
+
+training:
+  epochs: 30
+  stage1_epochs: 3
+  stage1_lr: 3.0e-4
+  stage2_encoder_lr: 3.0e-5
+  stage2_new_modules_lr: 1.0e-4
+  weight_decay: 1.0e-4
+  min_lr: 1.0e-6
+  pos_weight: 1.0
+  grad_clip_norm: 1.0
+  use_amp: true
+  early_stopping_patience: 7
+  primary_selection_metric: val_auprc
+
+output:
+  experiments_root: /content/drive/MyDrive/mimic_ami_ecg/experiments
