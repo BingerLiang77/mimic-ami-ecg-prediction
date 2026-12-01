@@ -137,21 +137,24 @@ def init_experiment_dir(
     dataset_version: str = "waveform_preprocessed_v1",
     seed: int = 42,
     extra_metadata: Optional[Dict[str, Any]] = None,
+    preserve_existing: bool = True,
 ) -> str:
     """
     Create `$experiments_root/<experiment_name>/` and persist `config.yaml`,
     `environment.txt`, and `run_metadata.json`.
+    When `preserve_existing=True`, existing metadata files are never overwritten.
     """
     exp_dir = os.path.join(os.path.abspath(experiments_root), experiment_name)
     os.makedirs(exp_dir, exist_ok=True)
 
     # 1. Save config.yaml
     cfg_path = os.path.join(exp_dir, "config.yaml")
-    with open(cfg_path, "w", encoding="utf-8") as f:
-        if yaml is not None:
-            yaml.safe_dump(config, f, sort_keys=False)
-        else:
-            json.dump(config, f, indent=2)
+    if not (preserve_existing and os.path.isfile(cfg_path)):
+        with open(cfg_path, "w", encoding="utf-8") as f:
+            if yaml is not None:
+                yaml.safe_dump(config, f, sort_keys=False)
+            else:
+                json.dump(config, f, indent=2)
 
     # 2. Gather compute + git provenance
     comp_env = detect_compute_environment()
@@ -159,27 +162,29 @@ def init_experiment_dir(
 
     # 3. Save human-readable environment.txt
     env_txt_path = os.path.join(exp_dir, "environment.txt")
-    with open(env_txt_path, "w", encoding="utf-8") as f:
-        for k, v in comp_env.items():
-            f.write(f"{k}: {v}\n")
-        for k, v in git_info.items():
-            f.write(f"git_{k}: {v}\n")
+    if not (preserve_existing and os.path.isfile(env_txt_path)):
+        with open(env_txt_path, "w", encoding="utf-8") as f:
+            for k, v in comp_env.items():
+                f.write(f"{k}: {v}\n")
+            for k, v in git_info.items():
+                f.write(f"git_{k}: {v}\n")
 
     # 4. Save structured run_metadata.json
-    run_meta = {
-        "experiment_name": experiment_name,
-        "created_utc": datetime.now(timezone.utc).isoformat(),
-        "dataset_version": dataset_version,
-        "random_seed": seed,
-        "git": git_info,
-        "compute_environment": comp_env,
-        "config": config,
-    }
-    if extra_metadata:
-        run_meta.update(extra_metadata)
-
     meta_path = os.path.join(exp_dir, "run_metadata.json")
-    with open(meta_path, "w", encoding="utf-8") as f:
-        json.dump(run_meta, f, indent=2)
+    if not (preserve_existing and os.path.isfile(meta_path)):
+        run_meta = {
+            "experiment_name": experiment_name,
+            "created_utc": datetime.now(timezone.utc).isoformat(),
+            "dataset_version": dataset_version,
+            "random_seed": seed,
+            "git": git_info,
+            "compute_environment": comp_env,
+            "config": config,
+        }
+        if extra_metadata:
+            run_meta.update(extra_metadata)
+
+        with open(meta_path, "w", encoding="utf-8") as f:
+            json.dump(run_meta, f, indent=2)
 
     return exp_dir

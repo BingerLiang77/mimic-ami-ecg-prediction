@@ -28,7 +28,7 @@ from scripts.experiment_utils import init_experiment_dir
 from scripts.verify_dataset import verify_dataset_package
 from src.data import build_dev_dataloaders
 from src.models import build_model
-from src.training import BaselineTrainer, select_torch_device
+from src.training import BaselineTrainer, inspect_experiment_state, select_torch_device
 
 
 def seed_everything(seed: int) -> None:
@@ -48,6 +48,8 @@ def run_training(
     batch_size: Optional[int] = None,
     seed: Optional[int] = None,
     skip_waveform_scan: bool = True,
+    skip_if_completed: bool = True,
+    resume: bool = True,
 ) -> Dict[str, Any]:
     with open(config_path, "r", encoding="utf-8") as f:
         cfg = yaml.safe_load(f)
@@ -65,6 +67,40 @@ def run_training(
         cfg["training"]["epochs"] = int(epochs)
     if batch_size is not None:
         cfg["dataloader"]["batch_size"] = int(batch_size)
+
+    target_exp_dir = os.path.join(cfg["output"]["experiments_root"], resolved_exp_name)
+    run_state = inspect_experiment_state(target_exp_dir)
+    if run_state["state"] == "completed":
+        if skip_if_completed:
+            comp = run_state["completion_info"]
+            val_summary = dict(run_state.get("validation_summary", {}))
+            val_summary["run_status"] = "skipped_completed"
+            val_summary["completion_info"] = comp
+            print(
+                f"[SKIP] Completed run already exists at {target_exp_dir} "
+                f"(final_epoch={comp.get('final_epoch')}/{comp.get('planned_epochs')}, "
+                f"stop_reason={comp.get('stop_reason')}). Loading existing results."
+            )
+            print(
+                f"Existing best {val_summary.get('primary_selection_metric', comp.get('primary_selection_metric'))}"
+                f"={val_summary.get('best_score', comp.get('best_score'))} "
+                f"(val_auprc={val_summary.get('metrics', {}).get('auprc', comp.get('best_val_auprc'))}, "
+                f"val_auroc={val_summary.get('metrics', {}).get('auroc', comp.get('best_val_auroc'))}) "
+                f"at epoch {val_summary.get('best_epoch', comp.get('best_epoch'))}."
+            )
+            return val_summary
+        raise FileExistsError(
+            f"Completed experiment already exists at {target_exp_dir}. "
+            "Refusing to overwrite existing results; choose a new experiment name."
+        )
+    if run_state["state"] == "conflict":
+        raise FileExistsError(
+            f"Existing experiment files found at {target_exp_dir} ({run_state['existing_files']}) "
+            "without completion marker or resumable checkpoint. "
+            "Refusing to silently overwrite existing results; choose a new experiment name."
+        )
+    if run_state["state"] == "resumable":
+        print(f"[RESUME] Incomplete run detected at {target_exp_dir}; will resume from last_checkpoint.pt.")
 
     seed_everything(resolved_seed)
     device = select_torch_device()
@@ -86,6 +122,7 @@ def run_training(
         dataset_version=cfg["data"]["dataset_version"],
         seed=resolved_seed,
         extra_metadata={"dataset_verification": ver_summary},
+        preserve_existing=True,
     )
     print(f"Experiment output directory: {exp_dir}")
 
@@ -112,9 +149,10 @@ def run_training(
         exp_dir=exp_dir,
         device=device,
     )
-    best_val = trainer.fit()
+    best_val = trainer.fit(skip_if_completed=skip_if_completed, resume=resume)
     print(
-        f"Training completed. Best {best_val.get('primary_selection_metric')}={best_val.get('best_score'):.4f} "
+        f"Training finished ({best_val.get('run_status')}). "
+        f"Best {best_val.get('primary_selection_metric')}={best_val.get('best_score'):.4f} "
         f"(val_auprc={best_val.get('metrics', {}).get('auprc')}, "
         f"val_auroc={best_val.get('metrics', {}).get('auroc')}) at epoch {best_val.get('best_epoch')}."
     )
