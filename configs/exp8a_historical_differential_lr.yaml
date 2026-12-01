@@ -1,0 +1,65 @@
+# Experiment 8A: Two-Stage Training with Differential Learning Rates
+# Identical model, data, splits, loss, batch size, and seed to Exp #7.
+#   Stage 1 (epochs 1..3):  Freeze ResNet-18 encoder; train time_mlp, cross_attn, classifier at LR=3e-4.
+#   Stage 2 (epochs 4..30): Unfreeze encoder; differential LR (encoder=3e-5, fusion_head=1e-4) + CosineAnnealingLR.
+
+experiment:
+  name: "resnet18_scratch_v8a_historical_differential_lr"
+  seed: 42
+  notes: "Exp #8A: Two-stage training (3-epoch frozen-encoder warmup @ 3e-4, then differential LR enc=3e-5 / fusion=1e-4)"
+
+data:
+  dataset_version: "waveform_preprocessed_v1"
+  historical_dataset_version: "historical_waveforms_top3"
+  index_data_dir: "/content/data/waveform_preprocessed_v1"
+  historical_data_dir: "/content/data/historical_waveforms_top3"
+  drive_index_data_dir: "/content/drive/MyDrive/mimic_ami_ecg/datasets/waveform_preprocessed_v1"
+  drive_historical_data_dir: "/content/drive/MyDrive/mimic_ami_ecg/datasets/historical_waveforms_top3"
+  n_leads: 12
+  fs_hz: 500
+  seq_len: 5000
+  max_history: 3
+  normalize: "none"
+
+dataloader:
+  batch_size: 64
+  eval_batch_size: 128
+  num_workers: 2
+  pin_memory: true
+  in_memory: true
+  persistent_workers: true
+  prefetch_factor: 2
+
+model:
+  architecture: "historical_cross_attention_resnet18"
+  init_encoder_checkpoint: "/content/drive/MyDrive/mimic_ami_ecg/experiments/resnet18_scratch_v2_no_pos_weight/best_model.pt"
+  in_channels: 12
+  base_filters: 64
+  kernel_size: 7
+  time_hidden_dim: 128
+  attn_num_heads: 4
+  attn_dropout: 0.1
+  classifier_hidden_dim: 256
+  classifier_dropout: 0.3
+
+training:
+  epochs: 30
+  stage1_epochs: 3
+  stage1_lr: 0.0003
+  stage2_encoder_lr: 0.00003
+  stage2_fusion_lr: 0.0001
+  weight_decay: 0.0001
+  max_grad_norm: 1.0
+  use_amp: true
+  pos_weight_mode: "none"       # unweighted BCE (1.0), identical to Baseline #2 & Exp #7
+  primary_selection_metric: "val_auprc"
+  early_stopping_patience: 7
+
+evaluation:
+  run_test_after_training: false
+  test_views:
+    - "sampled_test"
+    - "natural_test"
+
+output:
+  experiments_root: "/content/drive/MyDrive/mimic_ami_ecg/experiments"
