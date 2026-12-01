@@ -10,7 +10,7 @@ waveform_prototype/
 waveform_full/
 waveform_preprocessed/
 waveform_preprocessed_v*/
-data/
+/data/
 
 # Raw WFDB, processed waveform archives, tensors, and model checkpoints
 *.hea
