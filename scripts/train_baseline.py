@@ -135,6 +135,9 @@ def run_training(
         pin_memory=bool(dl_cfg.get("pin_memory", True)) and (device.type == "cuda"),
         normalize=str(cfg["data"].get("normalize", "none")),
         seed=resolved_seed,
+        in_memory=bool(dl_cfg.get("in_memory", False)),
+        persistent_workers=bool(dl_cfg.get("persistent_workers", True)),
+        prefetch_factor=int(dl_cfg.get("prefetch_factor", 2)),
     )
 
     model = build_model(cfg["model"])

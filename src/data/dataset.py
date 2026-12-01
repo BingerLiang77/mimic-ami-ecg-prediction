@@ -51,6 +51,7 @@ class AMIWaveformDataset(Dataset):
         normalize: str = "none",
         transform: Optional[Callable[[np.ndarray], np.ndarray]] = None,
         rdcc_nbytes: int = 64 * 1024 * 1024,
+        in_memory: bool = False,
     ) -> None:
         if split not in SPLIT_TO_H5:
             raise ValueError(f"Unsupported split '{split}'. Choose from {list(SPLIT_TO_H5.keys())}.")
@@ -66,13 +67,16 @@ class AMIWaveformDataset(Dataset):
         self.normalize = normalize
         self.transform = transform
         self.rdcc_nbytes = rdcc_nbytes
+        self.in_memory = bool(in_memory)
         self.h5_path = os.path.join(self.data_dir, SPLIT_TO_H5[split])
         if not os.path.isfile(self.h5_path):
             raise FileNotFoundError(f"HDF5 split file not found: {self.h5_path}")
 
         self._hf: Optional[h5py.File] = None
+        self._waveforms_mem: Optional[np.ndarray] = None
 
-        # Read lightweight index/label metadata once, then close handle prior to worker fork
+        # Read lightweight index/label metadata once (and optionally preload waveforms sequentially),
+        # then close HDF5 handle prior to worker fork
         with h5py.File(self.h5_path, "r") as hf:
             fs_val = int(hf["fs"][()])
             leads = tuple(
@@ -99,6 +103,13 @@ class AMIWaveformDataset(Dataset):
             self.study_ids = all_sids[sel_idx]
             self.labels = all_labels[sel_idx]
             self.was_interpolated = all_interp[sel_idx]
+
+            if self.in_memory:
+                raw_waveforms = hf["waveforms"][:]
+                if split == "sampled_test":
+                    self._waveforms_mem = np.ascontiguousarray(raw_waveforms[sel_idx], dtype=np.float32)
+                else:
+                    self._waveforms_mem = np.ascontiguousarray(raw_waveforms, dtype=np.float32)
 
     def _ensure_open(self) -> h5py.File:
         if self._hf is None:
@@ -127,9 +138,12 @@ class AMIWaveformDataset(Dataset):
         return int((self.labels == 0).sum())
 
     def __getitem__(self, idx: int) -> Dict[str, object]:
-        hf = self._ensure_open()
         raw_h5_idx = int(self.h5_indices[idx])
-        sig = hf["waveforms"][raw_h5_idx]  # (12, 5000), float32 physical mV
+        if self._waveforms_mem is not None:
+            sig = self._waveforms_mem[idx]  # (12, 5000), float32 physical mV
+        else:
+            hf = self._ensure_open()
+            sig = hf["waveforms"][raw_h5_idx]  # (12, 5000), float32 physical mV
 
         if self.normalize == "per_lead_zscore":
             mean = sig.mean(axis=1, keepdims=True)
@@ -137,7 +151,7 @@ class AMIWaveformDataset(Dataset):
             sig = (sig - mean) / np.maximum(std, 1e-6)
 
         if self.transform is not None:
-            sig = self.transform(sig)
+            sig = self.transform(sig.copy())
 
         label_val = float(self.labels[idx])
         if torch is not None:
@@ -164,16 +178,30 @@ def build_dev_dataloaders(
     pin_memory: bool = True,
     normalize: str = "none",
     seed: int = 42,
+    in_memory: bool = False,
+    persistent_workers: Optional[bool] = None,
+    prefetch_factor: Optional[int] = 2,
 ) -> Tuple["DataLoader", "DataLoader"]:
     """Build strictly Train and Validation DataLoaders for model development and tuning."""
     if torch is None:
         raise ImportError("PyTorch is required to build DataLoaders.")
 
-    train_ds = AMIWaveformDataset(data_dir=data_dir, split="train", normalize=normalize)
-    val_ds = AMIWaveformDataset(data_dir=data_dir, split="validation", normalize=normalize)
+    train_ds = AMIWaveformDataset(
+        data_dir=data_dir, split="train", normalize=normalize, in_memory=in_memory
+    )
+    val_ds = AMIWaveformDataset(
+        data_dir=data_dir, split="validation", normalize=normalize, in_memory=in_memory
+    )
 
     gen = torch.Generator()
     gen.manual_seed(seed)
+
+    use_persistent = (num_workers > 0) if persistent_workers is None else (bool(persistent_workers) and num_workers > 0)
+    extra_worker_kwargs: Dict[str, object] = {}
+    if num_workers > 0:
+        extra_worker_kwargs["persistent_workers"] = use_persistent
+        if prefetch_factor is not None:
+            extra_worker_kwargs["prefetch_factor"] = int(prefetch_factor)
 
     train_loader = DataLoader(
         train_ds,
@@ -182,7 +210,7 @@ def build_dev_dataloaders(
         num_workers=num_workers,
         pin_memory=pin_memory,
         generator=gen,
-        persistent_workers=(num_workers > 0),
+        **extra_worker_kwargs,
     )
     val_loader = DataLoader(
         val_ds,
@@ -190,7 +218,7 @@ def build_dev_dataloaders(
         shuffle=False,
         num_workers=num_workers,
         pin_memory=pin_memory,
-        persistent_workers=(num_workers > 0),
+        **extra_worker_kwargs,
     )
     return train_loader, val_loader
 
