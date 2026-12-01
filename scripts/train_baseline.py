@@ -113,7 +113,11 @@ def run_training(
         device=device,
     )
     best_val = trainer.fit()
-    print(f"Training completed. Best validation AUROC={best_val.get('metrics', {}).get('auroc')} at epoch {best_val.get('best_epoch')}.")
+    print(
+        f"Training completed. Best {best_val.get('primary_selection_metric')}={best_val.get('best_score'):.4f} "
+        f"(val_auprc={best_val.get('metrics', {}).get('auprc')}, "
+        f"val_auroc={best_val.get('metrics', {}).get('auroc')}) at epoch {best_val.get('best_epoch')}."
+    )
     return best_val
 
 

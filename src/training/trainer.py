@@ -95,7 +95,7 @@ class BaselineTrainer:
         self.weight_decay = float(t_cfg.get("weight_decay", 1e-4))
         self.max_grad_norm = float(t_cfg.get("max_grad_norm", 1.0))
         self.use_amp = bool(t_cfg.get("use_amp", True)) and (device.type == "cuda")
-        self.primary_metric = str(t_cfg.get("primary_selection_metric", "val_auroc"))
+        self.primary_metric = str(t_cfg.get("primary_selection_metric", "val_auprc"))
         self.patience = int(t_cfg.get("early_stopping_patience", 7))
 
         pos_mode = t_cfg.get("pos_weight_mode", "balanced")
@@ -160,7 +160,8 @@ class BaselineTrainer:
 
         fieldnames = [
             "epoch", "lr", "train_loss", "val_loss",
-            "val_auroc", "val_auprc", "val_brier", "val_ece", "epoch_time_sec",
+            "val_auprc", "val_auroc", "val_brier", "val_ece",
+            "primary_selection_metric", "is_best", "epoch_time_sec",
         ]
         with open(log_csv, "w", newline="", encoding="utf-8") as lf:
             writer = csv.DictWriter(lf, fieldnames=fieldnames)
@@ -180,27 +181,34 @@ class BaselineTrainer:
             ep_sec = time.time() - t_ep
 
             metric_lookup = {
-                "val_auroc": val_metrics["auroc"],
                 "val_auprc": val_metrics["auprc"],
+                "val_auroc": val_metrics["auroc"],
                 "neg_val_loss": -val_loss,
             }
-            score = float(metric_lookup.get(self.primary_metric, val_metrics["auroc"]))
+            if self.primary_metric not in metric_lookup:
+                raise ValueError(
+                    f"Unsupported primary_selection_metric '{self.primary_metric}'. "
+                    f"Expected one of {list(metric_lookup.keys())}."
+                )
+            score = float(metric_lookup[self.primary_metric])
 
+            improved = score > best_score
             row = {
                 "epoch": epoch,
                 "lr": round(cur_lr, 8),
                 "train_loss": round(train_loss, 6),
                 "val_loss": round(val_loss, 6),
-                "val_auroc": val_metrics["auroc"],
                 "val_auprc": val_metrics["auprc"],
+                "val_auroc": val_metrics["auroc"],
                 "val_brier": val_metrics["brier_score"],
                 "val_ece": val_metrics["ece_10bin"],
+                "primary_selection_metric": self.primary_metric,
+                "is_best": int(improved),
                 "epoch_time_sec": round(ep_sec, 2),
             }
             with open(log_csv, "a", newline="", encoding="utf-8") as lf:
                 csv.DictWriter(lf, fieldnames=fieldnames).writerow(row)
 
-            improved = score > best_score
             if improved:
                 best_score = score
                 best_epoch = epoch
@@ -208,6 +216,7 @@ class BaselineTrainer:
                 best_val_summary = {
                     "best_epoch": epoch,
                     "primary_selection_metric": self.primary_metric,
+                    "secondary_metrics": ["val_auroc", "val_brier", "val_ece"],
                     "best_score": score,
                     "val_loss": round(val_loss, 6),
                     "locked_thresholds": val_thresholds,
@@ -216,6 +225,8 @@ class BaselineTrainer:
                 torch.save(
                     {
                         "epoch": epoch,
+                        "primary_selection_metric": self.primary_metric,
+                        "best_score": score,
                         "model_state_dict": self.model.state_dict(),
                         "config": self.config,
                         "dataset_version": self.config.get("data", {}).get("dataset_version", "waveform_preprocessed_v1"),
@@ -232,19 +243,25 @@ class BaselineTrainer:
             print(
                 f"Epoch {epoch:02d}/{self.epochs:02d} | lr={cur_lr:.2e} | "
                 f"train_loss={train_loss:.4f} | val_loss={val_loss:.4f} | "
-                f"AUROC={val_metrics['auroc']:.4f} | AUPRC={val_metrics['auprc']:.4f} | "
+                f"AUPRC={val_metrics['auprc']:.4f} | AUROC={val_metrics['auroc']:.4f} | "
                 f"{ep_sec:.1f}s{mark}",
                 flush=True,
             )
 
             if self.patience > 0 and epochs_no_improve >= self.patience:
-                print(f"Early stopping triggered at epoch {epoch} (best epoch={best_epoch}).", flush=True)
+                print(
+                    f"Early stopping triggered at epoch {epoch} "
+                    f"(primary={self.primary_metric}, best={best_score:.4f} at epoch {best_epoch}).",
+                    flush=True,
+                )
                 break
 
         torch.save(
             {
                 "epoch": epoch,
                 "best_epoch": best_epoch,
+                "primary_selection_metric": self.primary_metric,
+                "best_score": best_score,
                 "model_state_dict": self.model.state_dict(),
                 "config": self.config,
                 "dataset_version": self.config.get("data", {}).get("dataset_version", "waveform_preprocessed_v1"),

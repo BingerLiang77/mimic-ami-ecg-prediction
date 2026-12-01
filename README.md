@@ -81,7 +81,13 @@ mimic-ami-ecg-prediction/
 
 ---
 
-## 3. Verification & Google Colab Workflow
+## 3. Baseline Model & Google Colab Workflow
+
+The first baseline is a from-scratch 1D ResNet-18 (`configs/baseline_resnet18.yaml`, input `(B, 12, 5000)`, output `(B,)` logits) trained with class-balanced `BCEWithLogitsLoss` (`pos_weight = n_neg / n_pos` on `train.h5`), `AdamW`, `CosineAnnealingLR`, and CUDA AMP:
+
+- **Primary checkpoint selection & early-stopping metric:** `val_auprc` (with `val_auroc`, Brier score, and 10-bin ECE tracked as secondary metrics).
+- **Pre-training Colab smoke test:** Cell 4 of `notebooks/colab_training.ipynb` runs a one-batch real-data forward/loss/backward/optimizer update check with configured DataLoader workers and GPU memory reporting before full training.
+- **Locked held-out test policy:** `natural_test.h5` (`sampled_test` 1:10 view and `natural_test` full view) is excluded from training, early stopping, and threshold selection, and evaluated only using validation-locked thresholds (`val_youden_j`, `val_spec_90`, `default_0_5`).
 
 See [docs/data_freeze.md](docs/data_freeze.md) for the frozen `waveform_preprocessed_v1` specification and [docs/colab_workflow.md](docs/colab_workflow.md) for step-by-step Google Drive staging and Google Colab execution instructions:
 
