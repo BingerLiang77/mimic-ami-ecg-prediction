@@ -24,6 +24,11 @@ from torch.utils.data import DataLoader
 
 from src.evaluation.metrics import compute_binary_metrics, select_validation_thresholds
 from src.training.trainer import (
+    BEST_CKPT_NAME,
+    COMPLETION_MARKER_NAME,
+    RESUME_CKPT_NAME,
+    TRAINING_LOG_NAME,
+    VAL_METRICS_NAME,
     _atomic_torch_save,
     _atomic_write_json,
     inspect_experiment_state,
@@ -177,12 +182,12 @@ class GatedHistoricalTrainer:
         )
         self.scaler = torch.amp.GradScaler("cuda", enabled=self.use_amp)
 
-        self.log_csv_path = os.path.join(exp_dir, "training_log.csv")
-        self.best_ckpt_path = os.path.join(exp_dir, "best_model.pt")
-        self.last_ckpt_path = os.path.join(exp_dir, "last_checkpoint.pt")
-        self.val_metrics_path = os.path.join(exp_dir, "validation_metrics.json")
+        self.log_csv_path = os.path.join(exp_dir, TRAINING_LOG_NAME)
+        self.best_ckpt_path = os.path.join(exp_dir, BEST_CKPT_NAME)
+        self.last_ckpt_path = os.path.join(exp_dir, RESUME_CKPT_NAME)
+        self.val_metrics_path = os.path.join(exp_dir, VAL_METRICS_NAME)
         self.val_preds_path = os.path.join(exp_dir, "best_val_predictions.npz")
-        self.completed_marker_path = os.path.join(exp_dir, "run_completed.json")
+        self.completed_marker_path = os.path.join(exp_dir, COMPLETION_MARKER_NAME)
 
         self.start_epoch = 1
         self.best_score = -float("inf")
@@ -393,6 +398,7 @@ class GatedHistoricalTrainer:
                 self.best_epoch = epoch
                 self.no_improve = 0
                 val_thresholds = select_validation_thresholds(y_val, p_val)
+                val_metrics = compute_binary_metrics(y_val, p_val, locked_thresholds=val_thresholds)
                 self.best_val_summary = {
                     "experiment": self.config["experiment"]["name"],
                     "architecture": self.config["model"]["architecture"],
@@ -447,8 +453,8 @@ class GatedHistoricalTrainer:
                     "val_loss": f"{val_loss:.6f}",
                     "val_auprc": f"{val_metrics['auprc']:.6f}",
                     "val_auroc": f"{val_metrics['auroc']:.6f}",
-                    "val_brier": f"{val_metrics['brier']:.6f}",
-                    "val_ece": f"{val_metrics['ece']:.6f}",
+                    "val_brier": f"{val_metrics['brier_score']:.6f}",
+                    "val_ece": f"{val_metrics['ece_10bin']:.6f}",
                     "primary_selection_metric": self.primary_metric,
                     "is_best": int(is_best),
                     "epoch_time_sec": f"{elapsed:.2f}",
