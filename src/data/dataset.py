@@ -181,16 +181,25 @@ def build_dev_dataloaders(
     in_memory: bool = False,
     persistent_workers: Optional[bool] = None,
     prefetch_factor: Optional[int] = 2,
+    train_transform: Optional[Callable[[np.ndarray], np.ndarray]] = None,
 ) -> Tuple["DataLoader", "DataLoader"]:
-    """Build strictly Train and Validation DataLoaders for model development and tuning."""
+    """Build strictly Train and Validation DataLoaders (augmentation applies to Train ONLY)."""
     if torch is None:
         raise ImportError("PyTorch is required to build DataLoaders.")
 
     train_ds = AMIWaveformDataset(
-        data_dir=data_dir, split="train", normalize=normalize, in_memory=in_memory
+        data_dir=data_dir,
+        split="train",
+        normalize=normalize,
+        transform=train_transform,
+        in_memory=in_memory,
     )
     val_ds = AMIWaveformDataset(
-        data_dir=data_dir, split="validation", normalize=normalize, in_memory=in_memory
+        data_dir=data_dir,
+        split="validation",
+        normalize=normalize,
+        transform=None,
+        in_memory=in_memory,
     )
 
     gen = torch.Generator()

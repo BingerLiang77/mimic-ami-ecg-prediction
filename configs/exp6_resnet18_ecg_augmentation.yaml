@@ -1,0 +1,73 @@
+# Experiment 6: Single-Variable Ablation — Mild Online ECG Data Augmentation (Train Only)
+# Identical to Baseline #2 (`configs/baseline_resnet18.yaml`) except mild online train-only augmentation:
+#   - Global amplitude scaling: p=0.5, shared factor in [0.9, 1.1]
+#   - Gaussian noise: p=0.5, per-lead independent, sigma in [0.005, 0.02] mV
+#   - Baseline wander: p=0.3, shared low-freq sine, f in [0.05, 0.3] Hz, amp in [0.01, 0.05] mV
+# Validation and Test splits always use raw unaugmented physical mV waveforms.
+
+experiment:
+  name: "resnet18_scratch_v6_ecg_augmentation"
+  seed: 42
+  notes: "Single-variable ablation on Baseline #2: mild online train-only ECG augmentation (raw mV, pos_weight_mode=none)"
+
+data:
+  dataset_version: "waveform_preprocessed_v1"
+  # Default relative/Colab local staging path; override via env var ECG_DATA_DIR
+  data_dir: "/content/data/waveform_preprocessed_v1"
+  drive_data_dir: "/content/drive/MyDrive/mimic_ami_ecg/datasets/waveform_preprocessed_v1"
+  checksum_manifest: "manifests/SHA256SUMS.txt"
+  n_leads: 12
+  fs_hz: 500
+  seq_len: 5000
+  canonical_leads: ["I", "II", "III", "aVR", "aVL", "aVF", "V1", "V2", "V3", "V4", "V5", "V6"]
+  # Stored signals remain frozen physical mV (float32). Optional on-the-fly transform: "none" | "per_lead_zscore"
+  normalize: "none"
+
+augmentation:
+  enabled: true
+  scale_prob: 0.5
+  scale_range: [0.9, 1.1]
+  noise_prob: 0.5
+  noise_sigma_range: [0.005, 0.02]
+  wander_prob: 0.3
+  wander_freq_range: [0.05, 0.3]
+  wander_amp_range: [0.01, 0.05]
+
+dataloader:
+  batch_size: 64
+  eval_batch_size: 128
+  num_workers: 2
+  pin_memory: true
+  in_memory: true
+  persistent_workers: true
+  prefetch_factor: 2
+
+model:
+  architecture: "resnet18_1d"
+  in_channels: 12
+  base_filters: 64
+  kernel_size: 7
+  pool_type: "avg"
+  num_classes: 1
+  dropout: 0.2
+
+training:
+  epochs: 30
+  learning_rate: 0.0003
+  weight_decay: 0.0001
+  max_grad_norm: 1.0
+  use_amp: true
+  pos_weight_mode: "none"       # unweighted BCE (1.0), identical to Baseline #2
+  primary_selection_metric: "val_auprc"
+  early_stopping_patience: 7
+
+evaluation:
+  # Keep validation tuning strictly separate from final held-out test evaluation
+  run_test_after_training: false
+  test_views:
+    - "sampled_test"    # 1,756 records (160 pos / 1,596 neg; 1:10 view inside natural_test.h5)
+    - "natural_test"    # 13,820 records (160 pos / 13,660 neg; 1.158% natural prevalence)
+
+output:
+  # Override via env var ECG_EXP_ROOT (e.g., /content/drive/MyDrive/mimic_ami_ecg/experiments)
+  experiments_root: "/content/drive/MyDrive/mimic_ami_ecg/experiments"

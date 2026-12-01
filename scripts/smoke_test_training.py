@@ -28,7 +28,7 @@ import torch
 import torch.nn as nn
 import yaml
 
-from src.data import AMIWaveformDataset, build_dev_dataloaders
+from src.data import AMIWaveformDataset, build_dev_dataloaders, build_train_transform
 from src.models import build_model
 from src.training import select_torch_device
 
@@ -86,6 +86,11 @@ def run_smoke_test(config_path: str, data_dir: str | None = None) -> Dict[str, A
 
     # 2. Train & Validation DataLoaders
     print("\n[2/4] Verifying Train & Validation DataLoaders ...")
+    train_transform = build_train_transform(
+        cfg.get("augmentation"),
+        seed=seed,
+        fs_hz=float(cfg["data"].get("fs_hz", 500)),
+    )
     t0 = time.perf_counter()
     train_loader, val_loader = build_dev_dataloaders(
         data_dir=resolved_data_dir,
@@ -98,7 +103,9 @@ def run_smoke_test(config_path: str, data_dir: str | None = None) -> Dict[str, A
         in_memory=bool(dl_cfg.get("in_memory", True)),
         persistent_workers=bool(dl_cfg.get("persistent_workers", True)),
         prefetch_factor=int(dl_cfg.get("prefetch_factor", 2)),
+        train_transform=train_transform,
     )
+    assert val_loader.dataset.transform is None, "Validation dataset must NOT have augmentation!"
     train_batch = next(iter(train_loader))
     val_batch = next(iter(val_loader))
     dl_sec = time.perf_counter() - t0
@@ -107,7 +114,7 @@ def run_smoke_test(config_path: str, data_dir: str | None = None) -> Dict[str, A
     assert torch.isfinite(train_batch["waveform"]).all() and torch.isfinite(val_batch["waveform"]).all()
     print(
         f"  [OK] DataLoaders ready in {dl_sec:.2f}s (in_memory={dl_cfg.get('in_memory')}, "
-        f"num_workers={train_loader.num_workers}): "
+        f"num_workers={train_loader.num_workers}, train_aug={train_transform is not None}, val_aug=False): "
         f"train_batch={tuple(train_batch['waveform'].shape)}, val_batch={tuple(val_batch['waveform'].shape)}"
     )
 

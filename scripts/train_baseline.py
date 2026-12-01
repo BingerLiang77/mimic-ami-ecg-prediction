@@ -26,7 +26,7 @@ import yaml
 
 from scripts.experiment_utils import init_experiment_dir
 from scripts.verify_dataset import verify_dataset_package
-from src.data import build_dev_dataloaders
+from src.data import build_dev_dataloaders, build_train_transform
 from src.models import build_model
 from src.training import BaselineTrainer, inspect_experiment_state, select_torch_device
 
@@ -126,6 +126,19 @@ def run_training(
     )
     print(f"Experiment output directory: {exp_dir}")
 
+    train_transform = build_train_transform(
+        cfg.get("augmentation"),
+        seed=resolved_seed,
+        fs_hz=float(cfg["data"].get("fs_hz", 500)),
+    )
+    if train_transform is not None:
+        print(
+            f"Train-only augmentation ENABLED: scale_p={train_transform.scale_prob} {train_transform.scale_range}, "
+            f"noise_p={train_transform.noise_prob} {train_transform.noise_sigma_range} mV, "
+            f"wander_p={train_transform.wander_prob} {train_transform.wander_freq_range} Hz / "
+            f"{train_transform.wander_amp_range} mV (Validation/Test unaugmented)."
+        )
+
     dl_cfg = cfg["dataloader"]
     train_loader, val_loader = build_dev_dataloaders(
         data_dir=cfg["data"]["data_dir"],
@@ -138,6 +151,7 @@ def run_training(
         in_memory=bool(dl_cfg.get("in_memory", False)),
         persistent_workers=bool(dl_cfg.get("persistent_workers", True)),
         prefetch_factor=int(dl_cfg.get("prefetch_factor", 2)),
+        train_transform=train_transform,
     )
 
     model = build_model(cfg["model"])
