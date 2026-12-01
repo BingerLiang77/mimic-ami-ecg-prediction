@@ -9,6 +9,26 @@ import torch
 import torch.nn as nn
 
 
+class SEBlock1D(nn.Module):
+    """Standard Squeeze-and-Excitation block for 1D feature maps `(B, C, L)`."""
+
+    def __init__(self, channels: int, reduction: int = 16) -> None:
+        super().__init__()
+        mid_channels = max(channels // reduction, 1)
+        self.squeeze = nn.AdaptiveAvgPool1d(1)
+        self.excitation = nn.Sequential(
+            nn.Linear(channels, mid_channels),
+            nn.ReLU(inplace=True),
+            nn.Linear(mid_channels, channels),
+            nn.Sigmoid(),
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        w = self.squeeze(x).flatten(1)
+        w = self.excitation(w).unsqueeze(-1)
+        return x * w
+
+
 class BasicBlock1D(nn.Module):
     expansion: int = 1
 
@@ -19,6 +39,8 @@ class BasicBlock1D(nn.Module):
         stride: int = 1,
         kernel_size: int = 7,
         downsample: nn.Module | None = None,
+        use_se: bool = False,
+        se_reduction: int = 16,
     ) -> None:
         super().__init__()
         pad = kernel_size // 2
@@ -31,12 +53,15 @@ class BasicBlock1D(nn.Module):
             planes, planes, kernel_size=kernel_size, stride=1, padding=pad, bias=False
         )
         self.bn2 = nn.BatchNorm1d(planes)
+        self.se = SEBlock1D(planes, reduction=se_reduction) if use_se else None
         self.downsample = downsample
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         identity = x
         out = self.relu(self.bn1(self.conv1(x)))
         out = self.bn2(self.conv2(out))
+        if self.se is not None:
+            out = self.se(out)
         if self.downsample is not None:
             identity = self.downsample(x)
         out = self.relu(out + identity)
@@ -60,6 +85,8 @@ class ResNet1D(nn.Module):
         dropout: float = 0.2,
         num_classes: int = 1,
         pool_type: str = "avg",
+        use_se: bool = False,
+        se_reduction: int = 16,
     ) -> None:
         super().__init__()
         if pool_type not in ("avg", "avgmax"):
@@ -68,6 +95,8 @@ class ResNet1D(nn.Module):
         self.in_planes = base_filters
         self.num_classes = num_classes
         self.pool_type = pool_type
+        self.use_se = bool(use_se)
+        self.se_reduction = int(se_reduction)
 
         self.stem = nn.Sequential(
             nn.Conv1d(
@@ -110,12 +139,27 @@ class ResNet1D(nn.Module):
 
         blocks = [
             BasicBlock1D(
-                self.in_planes, planes, stride=stride, kernel_size=kernel_size, downsample=downsample
+                self.in_planes,
+                planes,
+                stride=stride,
+                kernel_size=kernel_size,
+                downsample=downsample,
+                use_se=self.use_se,
+                se_reduction=self.se_reduction,
             )
         ]
         self.in_planes = planes
         for _ in range(1, num_blocks):
-            blocks.append(BasicBlock1D(self.in_planes, planes, stride=1, kernel_size=kernel_size))
+            blocks.append(
+                BasicBlock1D(
+                    self.in_planes,
+                    planes,
+                    stride=1,
+                    kernel_size=kernel_size,
+                    use_se=self.use_se,
+                    se_reduction=self.se_reduction,
+                )
+            )
         return nn.Sequential(*blocks)
 
     def _init_weights(self) -> None:
@@ -185,19 +229,44 @@ def resnet34_1d(
     )
 
 
+def se_resnet18_1d(
+    in_channels: int = 12,
+    base_filters: int = 64,
+    kernel_size: int = 7,
+    dropout: float = 0.2,
+    num_classes: int = 1,
+    pool_type: str = "avg",
+    se_reduction: int = 16,
+) -> ResNet1D:
+    return ResNet1D(
+        layers=(2, 2, 2, 2),
+        in_channels=in_channels,
+        base_filters=base_filters,
+        kernel_size=kernel_size,
+        dropout=dropout,
+        num_classes=num_classes,
+        pool_type=pool_type,
+        use_se=True,
+        se_reduction=se_reduction,
+    )
+
+
 def build_model(model_cfg: Dict[str, Any]) -> nn.Module:
     arch = model_cfg.get("architecture", "resnet18_1d")
-    builders = {
-        "resnet18_1d": resnet18_1d,
-        "resnet34_1d": resnet34_1d,
-    }
-    if arch not in builders:
-        raise ValueError(f"Unsupported architecture '{arch}'. Expected one of {list(builders.keys())}.")
-    return builders[arch](
+    common_kwargs = dict(
         in_channels=int(model_cfg.get("in_channels", 12)),
         base_filters=int(model_cfg.get("base_filters", 64)),
         kernel_size=int(model_cfg.get("kernel_size", 7)),
         dropout=float(model_cfg.get("dropout", 0.2)),
         num_classes=int(model_cfg.get("num_classes", 1)),
         pool_type=str(model_cfg.get("pool_type", "avg")),
+    )
+    if arch == "resnet18_1d":
+        return resnet18_1d(**common_kwargs)
+    if arch == "resnet34_1d":
+        return resnet34_1d(**common_kwargs)
+    if arch == "se_resnet18_1d":
+        return se_resnet18_1d(**common_kwargs, se_reduction=int(model_cfg.get("se_reduction", 16)))
+    raise ValueError(
+        f"Unsupported architecture '{arch}'. Expected one of ['resnet18_1d', 'resnet34_1d', 'se_resnet18_1d']."
     )
