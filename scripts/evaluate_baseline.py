@@ -226,6 +226,7 @@ def run_locked_test_evaluation(
     os.makedirs(out_dir, exist_ok=True)
 
     device = select_torch_device()
+    print(f"[1/5] Loading frozen checkpoint: {ckpt_path} (device={device})", flush=True)
     ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
     cfg = ckpt["config"]
 
@@ -256,6 +257,7 @@ def run_locked_test_evaluation(
     meta_pq_path = os.path.join(resolved_data_dir, "preprocessed_metadata.parquet")
 
     # 1. Strict HDF5 + metadata integrity check
+    print(f"[2/5] Checking natural_test.h5 and metadata integrity ...", flush=True)
     with h5py.File(h5_path, "r") as hf:
         fs_val = int(hf["fs"][()])
         leads = tuple(x.decode("utf-8") if isinstance(x, bytes) else str(x) for x in hf["lead_names"][:])
@@ -290,6 +292,8 @@ def run_locked_test_evaluation(
     model.eval()
     n_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
 
+    # Use num_workers=0 for sequential HDF5 inference to avoid Linux fork/libhdf5 mutex deadlocks
+    print(f"[3/5] Running frozen inference on natural_test (N=13,820, num_workers=0) ...", flush=True)
     natural_ds = AMIWaveformDataset(
         data_dir=resolved_data_dir,
         split="natural_test",
@@ -301,7 +305,7 @@ def run_locked_test_evaluation(
         natural_ds,
         batch_size=int(dl_cfg.get("eval_batch_size", 128)),
         shuffle=False,
-        num_workers=int(dl_cfg.get("num_workers", 2)),
+        num_workers=0,
         pin_memory=bool(dl_cfg.get("pin_memory", True)) and (device.type == "cuda"),
     )
 
@@ -310,6 +314,7 @@ def run_locked_test_evaluation(
         model=model, loader=natural_loader, device=device, use_amp=use_amp
     )
     natural_ds.close()
+    print(f"[4/5] Inference done. Computing metrics + {n_bootstrap}x patient-level bootstrap 95% CIs ...", flush=True)
 
     # 3. Verify inference outputs match HDF5 row-for-row (0 duplicates, 0 omissions)
     assert sids_nat == h5_sids, "Inference study_id order mismatch with natural_test.h5!"
