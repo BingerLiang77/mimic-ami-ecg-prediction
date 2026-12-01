@@ -1,0 +1,55 @@
+# Exp #9A: Index-Only MLP Control Experiment
+# Isolates the effect of the 2-layer MLP head (`Linear(512, 256) -> ReLU -> Dropout(0.3) -> Linear(256, 1)`)
+# and Exp #8A's two-stage differential-LR training strategy using INDEX ECG ONLY.
+# No historical ECG waveforms, no historical counts, no history-related features.
+
+experiment:
+  name: exp9a_index_only_mlp
+  seed: 42
+  notes: >
+    Exp #9A: Index-only MLP control reproducing Exp #8A's exact two-stage training
+    (Stage 1: freeze encoder + BN eval for 3 epochs, MLP LR=3e-4; Stage 2: unfreeze encoder
+    LR=3e-5, MLP LR=1e-4, CosineAnnealingLR). Strictly index ECG input only.
+
+data:
+  dataset_version: waveform_preprocessed_v1
+  index_data_dir: /content/data/waveform_preprocessed_v1
+  normalize: none
+  train_split: train
+  val_split: validation
+  test_splits_locked: true
+
+dataloader:
+  batch_size: 64
+  eval_batch_size: 128
+  num_workers: 2
+  pin_memory: true
+  in_memory: true
+  persistent_workers: true
+  prefetch_factor: 2
+
+model:
+  architecture: index_only_mlp_resnet18
+  in_channels: 12
+  base_filters: 64
+  kernel_size: 7
+  mlp_hidden_dim: 256
+  mlp_dropout: 0.3
+  init_encoder_checkpoint: /content/drive/MyDrive/mimic_ami_ecg/experiments/resnet18_scratch_v2_no_pos_weight/best_model.pt
+
+training:
+  epochs: 30
+  stage1_epochs: 3
+  stage1_lr: 3.0e-4
+  stage2_encoder_lr: 3.0e-5
+  stage2_mlp_lr: 1.0e-4
+  weight_decay: 1.0e-4
+  min_lr: 1.0e-6
+  pos_weight: 1.0
+  grad_clip_norm: 1.0
+  use_amp: true
+  early_stopping_patience: 7
+  primary_selection_metric: val_auprc
+
+output:
+  experiments_root: /content/drive/MyDrive/mimic_ami_ecg/experiments
