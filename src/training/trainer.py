@@ -19,6 +19,8 @@ import csv
 import json
 import os
 import random
+import shutil
+import tempfile
 import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
@@ -62,10 +64,56 @@ def select_torch_device(preferred: str = "auto") -> torch.device:
     return torch.device("cpu")
 
 
+def _is_google_drive_fuse(path: str) -> bool:
+    return os.path.abspath(path).startswith("/content/drive/")
+
+
+def _safe_atomic_replace(tmp_path: str, target_path: str, retries: int = 4) -> None:
+    """Replace target_path with tmp_path, retrying transient Google Drive FUSE ENOENT/OSError."""
+    last_err: Optional[Exception] = None
+    for attempt in range(retries):
+        try:
+            os.replace(tmp_path, target_path)
+            return
+        except OSError as exc:
+            last_err = exc
+            if attempt < retries - 1:
+                time.sleep(0.5 * (2 ** attempt))
+    if last_err is not None:
+        raise last_err
+
+
 def _atomic_torch_save(payload: Dict[str, Any], target_path: str) -> None:
-    """Atomically save a PyTorch checkpoint in the same directory using temp file + fsync + os.replace."""
+    """
+    Atomically save a PyTorch checkpoint.
+    On Google Drive FUSE (`/content/drive/...`), serializes to fast local temp storage first
+    and retries rename/copy to avoid Drive FUSE `fsync` + `os.replace` ENOENT races.
+    """
     target_path = os.path.abspath(target_path)
-    os.makedirs(os.path.dirname(target_path), exist_ok=True)
+    target_dir = os.path.dirname(target_path)
+    os.makedirs(target_dir, exist_ok=True)
+
+    if _is_google_drive_fuse(target_path):
+        fd, local_tmp = tempfile.mkstemp(prefix="ecg_ckpt_", suffix=".pt")
+        os.close(fd)
+        drive_tmp = os.path.join(target_dir, f".{os.path.basename(target_path)}.tmp.{os.getpid()}")
+        try:
+            torch.save(payload, local_tmp)
+            try:
+                shutil.copyfile(local_tmp, drive_tmp)
+                _safe_atomic_replace(drive_tmp, target_path)
+            except OSError:
+                # Fallback if Drive FUSE transiently drops hidden/tmp rename
+                shutil.copyfile(local_tmp, target_path)
+        finally:
+            for p in (local_tmp, drive_tmp):
+                if os.path.exists(p):
+                    try:
+                        os.remove(p)
+                    except OSError:
+                        pass
+        return
+
     tmp_path = f"{target_path}.tmp.{os.getpid()}"
     try:
         with open(tmp_path, "wb") as f:
@@ -83,29 +131,38 @@ def _atomic_torch_save(payload: Dict[str, Any], target_path: str) -> None:
 
 
 def _atomic_write_json(payload: Dict[str, Any], target_path: str) -> None:
-    """Atomically write JSON using temp file + fsync + os.replace."""
+    """Atomically write JSON (with Google Drive FUSE-safe fallback)."""
     target_path = os.path.abspath(target_path)
-    os.makedirs(os.path.dirname(target_path), exist_ok=True)
+    target_dir = os.path.dirname(target_path)
+    os.makedirs(target_dir, exist_ok=True)
     tmp_path = f"{target_path}.tmp.{os.getpid()}"
     try:
         with open(tmp_path, "w", encoding="utf-8") as f:
             json.dump(payload, f, indent=2)
             f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp_path, target_path)
-    except Exception:
+            if not _is_google_drive_fuse(target_path):
+                os.fsync(f.fileno())
+        _safe_atomic_replace(tmp_path, target_path)
+    except OSError:
+        if _is_google_drive_fuse(target_path):
+            with open(target_path, "w", encoding="utf-8") as f:
+                json.dump(payload, f, indent=2)
+                f.flush()
+        else:
+            raise
+    finally:
         if os.path.exists(tmp_path):
             try:
                 os.remove(tmp_path)
             except OSError:
                 pass
-        raise
 
 
 def _atomic_write_csv(rows: List[Dict[str, Any]], fieldnames: List[str], target_path: str) -> None:
-    """Atomically write deduplicated training log CSV using temp file + fsync + os.replace."""
+    """Atomically write deduplicated training log CSV (with Google Drive FUSE-safe fallback)."""
     target_path = os.path.abspath(target_path)
-    os.makedirs(os.path.dirname(target_path), exist_ok=True)
+    target_dir = os.path.dirname(target_path)
+    os.makedirs(target_dir, exist_ok=True)
     tmp_path = f"{target_path}.tmp.{os.getpid()}"
     try:
         with open(tmp_path, "w", newline="", encoding="utf-8") as f:
@@ -114,15 +171,25 @@ def _atomic_write_csv(rows: List[Dict[str, Any]], fieldnames: List[str], target_
             for row in rows:
                 writer.writerow(row)
             f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp_path, target_path)
-    except Exception:
+            if not _is_google_drive_fuse(target_path):
+                os.fsync(f.fileno())
+        _safe_atomic_replace(tmp_path, target_path)
+    except OSError:
+        if _is_google_drive_fuse(target_path):
+            with open(target_path, "w", newline="", encoding="utf-8") as f:
+                writer = csv.DictWriter(f, fieldnames=fieldnames)
+                writer.writeheader()
+                for row in rows:
+                    writer.writerow(row)
+                f.flush()
+        else:
+            raise
+    finally:
         if os.path.exists(tmp_path):
             try:
                 os.remove(tmp_path)
             except OSError:
                 pass
-        raise
 
 
 def _capture_rng_states() -> Dict[str, Any]:
