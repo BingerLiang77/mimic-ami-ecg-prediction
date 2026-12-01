@@ -1,0 +1,60 @@
+# Experiment 7: Main Historical ECG Model
+# Shared 1D ResNet-18 (initialized from Baseline #2) + Relative-Time Embedding + Index-Conditioned Cross-Attention
+
+experiment:
+  name: "resnet18_scratch_v7_historical_cross_attention"
+  seed: 42
+  notes: "Main Historical ECG Model: Shared ResNet-18 (init from Baseline #2) + log1p(days) MLP + 4-head Cross-Attention"
+
+data:
+  dataset_version: "waveform_preprocessed_v1"
+  historical_dataset_version: "historical_waveforms_top3"
+  index_data_dir: "/content/data/waveform_preprocessed_v1"
+  historical_data_dir: "/content/data/historical_waveforms_top3"
+  drive_index_data_dir: "/content/drive/MyDrive/mimic_ami_ecg/datasets/waveform_preprocessed_v1"
+  drive_historical_data_dir: "/content/drive/MyDrive/mimic_ami_ecg/datasets/historical_waveforms_top3"
+  n_leads: 12
+  fs_hz: 500
+  seq_len: 5000
+  max_history: 3
+  normalize: "none"
+
+dataloader:
+  batch_size: 64
+  eval_batch_size: 128
+  num_workers: 2
+  pin_memory: true
+  in_memory: true
+  persistent_workers: true
+  prefetch_factor: 2
+
+model:
+  architecture: "historical_cross_attention_resnet18"
+  init_encoder_checkpoint: "/content/drive/MyDrive/mimic_ami_ecg/experiments/resnet18_scratch_v2_no_pos_weight/best_model.pt"
+  in_channels: 12
+  base_filters: 64
+  kernel_size: 7
+  time_hidden_dim: 128
+  attn_num_heads: 4
+  attn_dropout: 0.1
+  classifier_hidden_dim: 256
+  classifier_dropout: 0.3
+
+training:
+  epochs: 30
+  learning_rate: 0.0003
+  weight_decay: 0.0001
+  max_grad_norm: 1.0
+  use_amp: true
+  pos_weight_mode: "none"       # unweighted BCE (1.0), identical to Baseline #2
+  primary_selection_metric: "val_auprc"
+  early_stopping_patience: 7
+
+evaluation:
+  run_test_after_training: false
+  test_views:
+    - "sampled_test"
+    - "natural_test"
+
+output:
+  experiments_root: "/content/drive/MyDrive/mimic_ami_ecg/experiments"
