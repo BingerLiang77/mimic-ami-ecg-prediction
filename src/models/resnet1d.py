@@ -166,11 +166,34 @@ def resnet18_1d(
     )
 
 
+def resnet34_1d(
+    in_channels: int = 12,
+    base_filters: int = 64,
+    kernel_size: int = 7,
+    dropout: float = 0.2,
+    num_classes: int = 1,
+    pool_type: str = "avg",
+) -> ResNet1D:
+    return ResNet1D(
+        layers=(3, 4, 6, 3),
+        in_channels=in_channels,
+        base_filters=base_filters,
+        kernel_size=kernel_size,
+        dropout=dropout,
+        num_classes=num_classes,
+        pool_type=pool_type,
+    )
+
+
 def build_model(model_cfg: Dict[str, Any]) -> nn.Module:
     arch = model_cfg.get("architecture", "resnet18_1d")
-    if arch != "resnet18_1d":
-        raise ValueError(f"Unsupported architecture '{arch}'. Expected 'resnet18_1d'.")
-    return resnet18_1d(
+    builders = {
+        "resnet18_1d": resnet18_1d,
+        "resnet34_1d": resnet34_1d,
+    }
+    if arch not in builders:
+        raise ValueError(f"Unsupported architecture '{arch}'. Expected one of {list(builders.keys())}.")
+    return builders[arch](
         in_channels=int(model_cfg.get("in_channels", 12)),
         base_filters=int(model_cfg.get("base_filters", 64)),
         kernel_size=int(model_cfg.get("kernel_size", 7)),
