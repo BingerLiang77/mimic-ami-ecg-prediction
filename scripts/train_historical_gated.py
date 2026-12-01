@@ -154,10 +154,13 @@ def run_gated_training(
     }
     exp_dir = init_experiment_dir(
         experiments_root=resolved_exp_root,
-        exp_name=resolved_exp_name,
-        config_dict=cfg,
+        experiment_name=resolved_exp_name,
+        config=cfg,
+        repo_dir=REPO_ROOT,
+        dataset_version=str(cfg["data"].get("dataset_version", "waveform_preprocessed_v1")),
+        seed=resolved_seed,
         extra_metadata=extra_meta,
-        allow_existing_resumable=resume,
+        preserve_existing=True,
     )
     print(f"Experiment output directory: {exp_dir}")
 
