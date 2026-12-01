@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+"""
+Train Exp #8C: Gated Residual Cross-Attention Historical ECG Model.
+
+Preserves Baseline #2 index-only prediction (encoder + original classifier head loaded
+strictly from Baseline #2 best_model.pt) and adds a gated historical residual:
+  final_logit = index_logit + alpha * delta_logit_history   (alpha initialized to 0.0)
+with differential learning rates (pretrained_base=3e-5, history_branch & gate=1e-4).
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import random
+import sys
+from typing import Any, Dict, Optional
+
+REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
+
+import numpy as np
+import torch
+import yaml
+
+from scripts.experiment_utils import init_experiment_dir
+from scripts.verify_dataset import parse_sha256sums
+from src.data import build_historical_dev_dataloaders
+from src.models.gated_historical_model import build_gated_historical_model
+from src.training import inspect_experiment_state, select_torch_device
+from src.training.gated_historical_trainer import GatedHistoricalTrainer
+
+
+def seed_everything(seed: int) -> None:
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+
+
+def _read_checksum_manifest(data_dir: str) -> Dict[str, str]:
+    sha_path = os.path.join(data_dir, "SHA256SUMS.txt")
+    return parse_sha256sums(sha_path) if os.path.isfile(sha_path) else {}
+
+
+def run_gated_training(
+    config_path: str = "configs/exp8c_historical_gated_residual.yaml",
+    index_data_dir: Optional[str] = None,
+    hist_data_dir: Optional[str] = None,
+    init_checkpoint: Optional[str] = None,
+    exp_root: Optional[str] = None,
+    exp_name: Optional[str] = None,
+    seed: Optional[int] = None,
+    skip_if_completed: bool = True,
+    resume: bool = True,
+) -> Dict[str, Any]:
+    with open(config_path, "r", encoding="utf-8") as f:
+        cfg = yaml.safe_load(f)
+
+    resolved_index_dir = os.path.abspath(
+        index_data_dir or os.environ.get("ECG_DATA_DIR") or cfg["data"]["index_data_dir"]
+    )
+    resolved_hist_dir = os.path.abspath(
+        hist_data_dir or os.environ.get("ECG_HIST_DATA_DIR") or cfg["data"]["historical_data_dir"]
+    )
+    resolved_init_ckpt = os.path.abspath(
+        init_checkpoint or os.environ.get("ECG_INIT_CKPT") or cfg["model"]["init_encoder_checkpoint"]
+    )
+    resolved_exp_root = os.path.abspath(
+        exp_root or os.environ.get("ECG_EXP_ROOT") or cfg["output"]["experiments_root"]
+    )
+    resolved_exp_name = exp_name or os.environ.get("ECG_EXP_NAME") or cfg["experiment"]["name"]
+    resolved_seed = int(seed if seed is not None else os.environ.get("ECG_SEED", cfg["experiment"]["seed"]))
+
+    cfg["data"]["index_data_dir"] = resolved_index_dir
+    cfg["data"]["historical_data_dir"] = resolved_hist_dir
+    cfg["model"]["init_encoder_checkpoint"] = resolved_init_ckpt
+    cfg["output"]["experiments_root"] = resolved_exp_root
+    cfg["experiment"]["name"] = resolved_exp_name
+    cfg["experiment"]["seed"] = resolved_seed
+
+    target_exp_dir = os.path.join(resolved_exp_root, resolved_exp_name)
+    run_state = inspect_experiment_state(target_exp_dir)
+    if run_state["state"] == "completed":
+        if skip_if_completed:
+            comp = run_state["completion_info"]
+            val_summary = dict(run_state.get("validation_summary", {}))
+            val_summary["run_status"] = "skipped_completed"
+            val_summary["completion_info"] = comp
+            print(
+                f"[SKIP] Completed run exists at {target_exp_dir} "
+                f"(best_{comp.get('primary_selection_metric')}={comp.get('best_score')} "
+                f"at epoch {comp.get('best_epoch')})."
+            )
+            return val_summary
+        raise FileExistsError(f"Completed experiment already exists at {target_exp_dir}.")
+    if run_state["state"] == "conflict":
+        raise FileExistsError(
+            f"Existing experiment files found at {target_exp_dir} ({run_state['existing_files']}) "
+            "without completion marker or resumable checkpoint."
+        )
+
+    seed_everything(resolved_seed)
+    device = select_torch_device()
+    print(f"Using compute device: {device}")
+
+    model = build_gated_historical_model(cfg["model"])
+    init_info = model.load_baseline_full_weights(resolved_init_ckpt)
+    n_total = sum(p.numel() for p in model.parameters())
+    n_base = sum(p.numel() for p in model.encoder.parameters())
+    n_hist = n_total - n_base
+
+    print(
+        f"Initialized GatedResidualHistoricalECGModel: total={n_total:,} "
+        f"(pretrained_base={n_base:,}, history_branch+gate={n_hist:,}, "
+        f"alpha_init={float(model.alpha.item()):.4f})"
+    )
+    print(
+        f"Loaded Baseline #2 full weights (encoder + head): epoch={init_info['checkpoint_epoch']}, "
+        f"sha256={init_info['checkpoint_sha256'][:16]}..., tensors={init_info['loaded_tensor_count']}, "
+        f"head_keys={init_info['loaded_head_keys']}"
+    )
+
+    dl_cfg = cfg["dataloader"]
+    train_loader, val_loader = build_historical_dev_dataloaders(
+        index_data_dir=resolved_index_dir,
+        hist_data_dir=resolved_hist_dir,
+        batch_size=int(dl_cfg.get("batch_size", 64)),
+        eval_batch_size=int(dl_cfg.get("eval_batch_size", 128)),
+        num_workers=int(dl_cfg.get("num_workers", 2)),
+        pin_memory=bool(dl_cfg.get("pin_memory", True)) and (device.type == "cuda"),
+        seed=resolved_seed,
+        in_memory=bool(dl_cfg.get("in_memory", True)),
+        persistent_workers=bool(dl_cfg.get("persistent_workers", True)),
+        prefetch_factor=int(dl_cfg.get("prefetch_factor", 2)),
+    )
+
+    extra_meta = {
+        "training_paradigm": "gated_residual_cross_attention_differential_lr",
+        "index_dataset_checksums": _read_checksum_manifest(resolved_index_dir),
+        "historical_dataset_checksums": _read_checksum_manifest(resolved_hist_dir),
+        "init_checkpoint_info": init_info,
+        "dataset_sizes": {
+            "train": len(train_loader.dataset),
+            "validation": len(val_loader.dataset),
+        },
+        "parameter_counts": {
+            "total": n_total,
+            "pretrained_base": n_base,
+            "history_branch_and_gate": n_hist,
+        },
+    }
+    exp_dir = init_experiment_dir(
+        experiments_root=resolved_exp_root,
+        exp_name=resolved_exp_name,
+        config_dict=cfg,
+        extra_metadata=extra_meta,
+        allow_existing_resumable=resume,
+    )
+    print(f"Experiment output directory: {exp_dir}")
+
+    trainer = GatedHistoricalTrainer(
+        model=model,
+        train_loader=train_loader,
+        val_loader=val_loader,
+        config=cfg,
+        exp_dir=exp_dir,
+        device=device,
+        init_checkpoint_info=init_info,
+    )
+    best_val = trainer.fit(skip_if_completed=skip_if_completed, resume=resume)
+    print(
+        f"Training finished ({best_val.get('run_status')}). "
+        f"Best {best_val.get('primary_selection_metric')}={best_val.get('best_score'):.4f} "
+        f"(val_auprc={best_val.get('metrics', {}).get('auprc')}, "
+        f"val_auroc={best_val.get('metrics', {}).get('auroc')}, "
+        f"alpha={best_val.get('alpha_value')}) at epoch {best_val.get('best_epoch')}."
+    )
+    return best_val
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Train Exp #8C Gated Residual Cross-Attention Historical Model.")
+    parser.add_argument("--config", default=os.path.join(REPO_ROOT, "configs/exp8c_historical_gated_residual.yaml"))
+    parser.add_argument("--index-data-dir", default=None)
+    parser.add_argument("--hist-data-dir", default=None)
+    parser.add_argument("--init-checkpoint", default=None)
+    parser.add_argument("--exp-root", default=None)
+    parser.add_argument("--exp-name", default=None)
+    parser.add_argument("--seed", type=int, default=None)
+    args = parser.parse_args()
+
+    run_gated_training(
+        config_path=args.config,
+        index_data_dir=args.index_data_dir,
+        hist_data_dir=args.hist_data_dir,
+        init_checkpoint=args.init_checkpoint,
+        exp_root=args.exp_root,
+        exp_name=args.exp_name,
+        seed=args.seed,
+    )
+
+
+if __name__ == "__main__":
+    main()
