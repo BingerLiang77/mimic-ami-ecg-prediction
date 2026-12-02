@@ -1,0 +1,60 @@
+# v2 C5 Cohort B (Age x Sex x Count, 1:5) — M2 (Index ECG + Standardized log1p(historical_ecg_count_12m))
+# Strictly trained from scratch on NVIDIA CUDA GPU (Google Colab). Never falls back to CPU/MPS.
+
+experiment:
+  name: "v2_c5_cohort_b_m2_index_count"
+  seed: 42
+  notes: "v2 C5 Cohort B M2: 1D ResNet-18 (from scratch) + standardized log1p(historical_ecg_count_12m) -> Linear(513,256)->ReLU->Dropout(0.3)->Linear(256,1)"
+
+runtime:
+  require_cuda: true
+
+data:
+  dataset_version: "v2_waveform_preprocessed"
+  cohort_flag: "in_cohort_B"
+  # Local Colab SSD staging path (override via --data-dir or ECG_DATA_DIR)
+  data_dir: "/content/data/v2_waveform_preprocessed"
+  drive_data_dir: "/content/drive/MyDrive/mimic_ami_ecg/datasets/v2_waveform_preprocessed"
+  frozen_cohort_dir: "/content/drive/MyDrive/mimic_ami_ecg/datasets/v2_cohort_c5_90d"
+  n_leads: 12
+  fs_hz: 500
+  seq_len: 5000
+  canonical_leads: ["I", "II", "III", "aVR", "aVL", "aVF", "V1", "V2", "V3", "V4", "V5", "V6"]
+  normalize: "none"
+
+dataloader:
+  batch_size: 64
+  eval_batch_size: 128
+  num_workers: 2
+  pin_memory: true
+  in_memory: true
+  persistent_workers: true
+  prefetch_factor: 2
+
+model:
+  architecture: "index_count_mlp_resnet18"
+  in_channels: 12
+  base_filters: 64
+  kernel_size: 7
+  mlp_hidden_dim: 256
+  mlp_dropout: 0.3
+  init_from_scratch: true
+
+training:
+  epochs: 30
+  learning_rate: 0.0003
+  weight_decay: 0.0001
+  max_grad_norm: 1.0
+  use_amp: true
+  pos_weight_mode: "none"       # explicit pos_weight = 1.0
+  primary_selection_metric: "val_auprc"
+  early_stopping_patience: 7
+
+evaluation:
+  run_test_after_training: false
+  bootstrap_n: 2000
+  bootstrap_seed: 42
+  m1_val_predictions_path: "/content/drive/MyDrive/mimic_ami_ecg/v2_experiments/v2_c5_cohort_b_resnet18/best_val_predictions.npz"
+
+output:
+  experiments_root: "/content/drive/MyDrive/mimic_ami_ecg/v2_experiments"

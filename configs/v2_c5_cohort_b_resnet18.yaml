@@ -1,0 +1,53 @@
+# v2 C5 Cohort B (Age x Sex x Raw Historical ECG Count, 1:5) — Index-Only 1D ResNet-18 Baseline
+# Strictly reuses v1 Baseline #2 architecture and training hyperparameters.
+
+experiment:
+  name: "v2_c5_cohort_b_resnet18"
+  seed: 42
+  notes: "v2 C5 (48h-90d + Tier 3) Cohort B (Age x Sex x Count 1:5) Index-Only 1D ResNet-18 Baseline (exact v1 Baseline #2 config)"
+
+data:
+  dataset_version: "v2_waveform_preprocessed"
+  cohort_flag: "in_cohort_B"
+  data_dir: "/Users/bingerliang/antigravity_projects/ami_ecg_screening/v2_waveform_preprocessed"
+  drive_data_dir: "/content/drive/MyDrive/mimic_ami_ecg/datasets/v2_waveform_preprocessed"
+  frozen_cohort_dir: "/Users/bingerliang/antigravity_projects/ami_ecg_screening/v2_cohort_c5_90d"
+  n_leads: 12
+  fs_hz: 500
+  seq_len: 5000
+  canonical_leads: ["I", "II", "III", "aVR", "aVL", "aVF", "V1", "V2", "V3", "V4", "V5", "V6"]
+  normalize: "none"
+
+dataloader:
+  batch_size: 64
+  eval_batch_size: 128
+  num_workers: 2
+  pin_memory: true
+  in_memory: true
+  persistent_workers: true
+  prefetch_factor: 2
+
+model:
+  architecture: "resnet18_1d"
+  in_channels: 12
+  base_filters: 64
+  kernel_size: 7
+  pool_type: "avg"
+  num_classes: 1
+  dropout: 0.2
+
+training:
+  epochs: 30
+  learning_rate: 0.0003
+  weight_decay: 0.0001
+  max_grad_norm: 1.0
+  use_amp: true
+  pos_weight_mode: "none"       # explicit pos_weight = 1.0
+  primary_selection_metric: "val_auprc"
+  early_stopping_patience: 7
+
+evaluation:
+  run_test_after_training: false
+
+output:
+  experiments_root: "/Users/bingerliang/antigravity_projects/ami_ecg_screening/v2_experiments"
