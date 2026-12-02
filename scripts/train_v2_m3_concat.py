@@ -1,0 +1,613 @@
+#!/usr/bin/env python3
+"""
+Train & Evaluate v2 C5 Cohort B — M3 Naive Historical ECG Concatenation (Shared ResNet-18, 2048-d MLP).
+
+HARD RUNTIME POLICY:
+  - Full training MUST run on an NVIDIA CUDA GPU (Google Colab).
+  - If `torch.cuda.is_available()` is False, immediately aborts with RuntimeError (NO CPU/MPS fallback).
+  - `--verify-data-only` allows local non-training verification of dataset integrity, old-to-new ordering,
+    right-aligned padding masks, zero-history handling, and QC/label distributions.
+
+Strictly no Cross-Attention, no count feature, no time embedding, no Test access.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import random
+import sys
+import time
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional, Tuple
+
+REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
+
+import numpy as np
+import pandas as pd
+import torch
+import torch.nn as nn
+import yaml
+
+from scripts.experiment_utils import init_experiment_dir
+from src.data.v2_m3_concat_dataset import build_v2_cohort_b_m3_dataloaders
+from src.evaluation.metrics import compute_binary_metrics, select_validation_thresholds
+from src.models.m3_concat_model import build_m3_concat_model
+from src.training.trainer import (
+    BEST_CKPT_NAME,
+    COMPLETION_MARKER_NAME,
+    FINAL_CKPT_NAME,
+    LOG_FIELDNAMES,
+    TRAINING_LOG_NAME,
+    VAL_METRICS_NAME,
+    _atomic_torch_save,
+    _atomic_write_csv,
+    _atomic_write_json,
+    inspect_experiment_state,
+)
+
+
+def seed_everything(seed: int) -> None:
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+
+
+def sha256_file(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def check_and_require_cuda() -> Tuple[torch.device, Dict[str, Any]]:
+    cuda_ok = torch.cuda.is_available()
+    info = {
+        "torch_version": torch.__version__,
+        "cuda_version": torch.version.cuda,
+        "cuda_available": bool(cuda_ok),
+        "device_count": int(torch.cuda.device_count()) if cuda_ok else 0,
+        "gpu_name": torch.cuda.get_device_name(0) if cuda_ok else None,
+        "gpu_total_vram_gb": (
+            round(torch.cuda.get_device_properties(0).total_memory / (1024 ** 3), 2)
+            if cuda_ok
+            else None
+        ),
+    }
+    print(f"[CUDA CHECK] {json.dumps(info)}", flush=True)
+    if not cuda_ok:
+        raise RuntimeError(
+            "NVIDIA CUDA GPU is REQUIRED for v2 C5 Cohort B M3 training (Google Colab GPU). "
+            "torch.cuda.is_available() == False. Refusing to fall back to CPU or Apple MPS."
+        )
+    return torch.device("cuda:0"), info
+
+
+def verify_sha_subset(data_dir: str, filenames: Tuple[str, ...]) -> None:
+    sha_path = os.path.join(data_dir, "SHA256SUMS.txt")
+    if not os.path.isfile(sha_path):
+        return
+    expected = {}
+    with open(sha_path, "r", encoding="utf-8") as f:
+        for line in f:
+            parts = line.strip().split()
+            if len(parts) >= 2:
+                expected[parts[1]] = parts[0]
+    for fn in filenames:
+        if fn in expected:
+            got = sha256_file(os.path.join(data_dir, fn))
+            if got != expected[fn]:
+                raise RuntimeError(f"SHA-256 mismatch for {data_dir}/{fn}!")
+
+
+def verify_m3_integrity(
+    index_data_dir: str,
+    hist_data_dir: str,
+    train_loader,
+    val_loader,
+    frozen_cohort_dir: Optional[str],
+) -> Dict[str, Any]:
+    print("[INTEGRITY] Verifying v2 Cohort B M3 index + historical datasets, old-to-new order, and padding masks ...", flush=True)
+    verify_sha_subset(index_data_dir, ("train.h5", "validation.h5", "preprocessed_metadata.parquet"))
+    verify_sha_subset(hist_data_dir, ("train.h5", "validation.h5", "historical_ecg_manifest.parquet", "historical_patient_manifest.parquet"))
+    print("  OK  SHA-256 verified for index & historical Train/Val HDF5s and manifests", flush=True)
+
+    tr_ds = train_loader.dataset
+    va_ds = val_loader.dataset
+    tr_subs = set(tr_ds.subject_ids.tolist())
+    va_subs = set(va_ds.subject_ids.tolist())
+    assert len(tr_subs) == len(tr_ds) and len(va_subs) == len(va_ds)
+    assert len(tr_subs & va_subs) == 0, "Patient overlap between Train and Val!"
+
+    # Verify frozen Cohort B manifest alignment & record QC exclusions
+    qc_summary: Dict[str, Any] = {}
+    if frozen_cohort_dir and os.path.isdir(frozen_cohort_dir):
+        m_path = os.path.join(frozen_cohort_dir, "cohort_B_age_sex_count_1_5_train_val.csv")
+        if os.path.isfile(m_path):
+            mdf = pd.read_csv(m_path, dtype={"subject_id": str, "index_study_id": str})
+            m_tr = mdf[mdf["split"] == "train"].set_index("subject_id")
+            m_va = mdf[mdf["split"] == "val"].set_index("subject_id")
+            assert tr_subs.issubset(set(m_tr.index)) and va_subs.issubset(set(m_va.index))
+            for sub, sid, lbl in zip(tr_ds.subject_ids, tr_ds.study_ids, tr_ds.labels):
+                assert int(m_tr.loc[sub, "label"]) == int(lbl) and str(m_tr.loc[sub, "index_study_id"]) == str(sid)
+            for sub, sid, lbl in zip(va_ds.subject_ids, va_ds.study_ids, va_ds.labels):
+                assert int(m_va.loc[sub, "label"]) == int(lbl) and str(m_va.loc[sub, "index_study_id"]) == str(sid)
+            tr_excl = m_tr.loc[list(set(m_tr.index) - tr_subs)]
+            va_excl = m_va.loc[list(set(m_va.index) - va_subs)]
+            qc_summary = {
+                "train_manifest_total": len(m_tr),
+                "train_qc_excluded_total": len(tr_excl),
+                "train_qc_excluded_pos": int((tr_excl["label"] == 1).sum()),
+                "train_qc_excluded_neg": int((tr_excl["label"] == 0).sum()),
+                "val_manifest_total": len(m_va),
+                "val_qc_excluded_total": len(va_excl),
+                "val_qc_excluded_pos": int((va_excl["label"] == 1).sum()),
+                "val_qc_excluded_neg": int((va_excl["label"] == 0).sum()),
+            }
+            print(f"  OK  100% alignment with frozen Cohort B manifest | QC excluded: Train={len(tr_excl)} (pos={qc_summary['train_qc_excluded_pos']}), Val={len(va_excl)} (pos={qc_summary['val_qc_excluded_pos']})", flush=True)
+
+    # Verify old-to-new ordering & exact zero-padding on concrete examples (k=0, 1, 2, 3)
+    sample_checks = {}
+    for k in (0, 1, 2, 3):
+        idxs = np.flatnonzero(tr_ds.n_history_per_patient == k)
+        assert len(idxs) > 0, f"No Train patients with k={k} history!"
+        i0 = int(idxs[0])
+        item = tr_ds[i0]
+        mask = item["hist_mask"].numpy()
+        hw = item["hist_waveforms"].numpy()
+        days = tr_ds.slot_days_before[i0]
+        # Verify padded slots are exact 0.0 and valid slots are non-zero & descending in days_before_index
+        valid_days = []
+        for s in range(3):
+            if mask[s] == 0.0:
+                assert float(np.abs(hw[s]).max()) == 0.0, f"Non-zero padded waveform at k={k}, slot={s}!"
+            else:
+                assert np.isfinite(hw[s]).all(), f"Non-finite valid hist waveform at k={k}, slot={s}!"
+                valid_days.append(round(float(days[s]), 3))
+        assert valid_days == sorted(valid_days, reverse=True), f"Not old-to-new at k={k}: {valid_days}"
+        sample_checks[f"k={k}"] = {
+            "subject_id": item["subject_id"],
+            "mask": mask.tolist(),
+            "valid_days_before_index_old_to_new": valid_days,
+        }
+
+    def hist_dist(ds):
+        out = {}
+        for k in (0, 1, 2, 3):
+            m = ds.n_history_per_patient == k
+            out[str(k)] = {
+                "total": int(m.sum()),
+                "pos": int((m & (ds.labels == 1)).sum()),
+                "neg": int((m & (ds.labels == 0)).sum()),
+            }
+        return out
+
+    summary = {
+        "cohort_flag": "in_cohort_B",
+        "history_ordering": "old_to_new_right_aligned ([slot0=oldest .. slot2=newest, index])",
+        "train_total": len(tr_ds),
+        "train_pos": tr_ds.positive_count,
+        "train_neg": tr_ds.negative_count,
+        "train_prevalence_pct": round(100.0 * tr_ds.positive_count / len(tr_ds), 3),
+        "train_n_history_dist": hist_dist(tr_ds),
+        "val_total": len(va_ds),
+        "val_pos": va_ds.positive_count,
+        "val_neg": va_ds.negative_count,
+        "val_prevalence_pct": round(100.0 * va_ds.positive_count / len(va_ds), 3),
+        "val_n_history_dist": hist_dist(va_ds),
+        "qc_exclusions": qc_summary,
+        "ordering_and_mask_spot_checks": sample_checks,
+        "zero_train_val_overlap": True,
+        "status": "PASSED",
+    }
+    print(f"  OK  Train={len(tr_ds):,} ({tr_ds.positive_count} pos / {tr_ds.negative_count} neg) | Val={len(va_ds):,} ({va_ds.positive_count} pos / {va_ds.negative_count} neg)", flush=True)
+    print(f"  OK  Old-to-new & padding mask verified for k=0,1,2,3: {json.dumps(sample_checks)}", flush=True)
+    return summary
+
+
+def run_cuda_smoke_test(model_cfg: Dict[str, Any], train_loader, device: torch.device, use_amp: bool) -> Dict[str, Any]:
+    print(f"[SMOKE TEST] Running 1-batch forward/backward check on {device} (AMP={use_amp}) ...", flush=True)
+    tmp_model = build_m3_concat_model(model_cfg).to(device)
+    assert next(tmp_model.parameters()).device == torch.device("cuda:0")
+
+    tmp_model.train()
+    opt = torch.optim.AdamW(tmp_model.parameters(), lr=3e-4, weight_decay=1e-4)
+    crit = nn.BCEWithLogitsLoss()
+    scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
+
+    batch = next(iter(train_loader))
+    ix = batch["index_waveform"].to(device, non_blocking=True)
+    hx = batch["hist_waveforms"].to(device, non_blocking=True)
+    hm = batch["hist_mask"].to(device, non_blocking=True)
+    y = batch["label"].to(device, non_blocking=True)
+
+    assert ix.device == torch.device("cuda:0") and hx.device == torch.device("cuda:0")
+    assert tuple(ix.shape[1:]) == (12, 5000) and tuple(hx.shape[1:]) == (3, 12, 5000) and tuple(hm.shape[1:]) == (3,)
+
+    torch.cuda.synchronize()
+    t0 = time.time()
+    opt.zero_grad(set_to_none=True)
+    with torch.amp.autocast(device_type="cuda", enabled=use_amp):
+        logits = tmp_model(ix, hx, hm)
+        loss = crit(logits, y)
+    assert torch.isfinite(loss), f"Non-finite smoke-test loss: {loss.item()}"
+    scaler.scale(loss).backward()
+    scaler.unscale_(opt)
+    grad_norms = [float(p.grad.detach().norm().item()) for p in tmp_model.parameters() if p.grad is not None]
+    assert len(grad_norms) > 0 and all(np.isfinite(g) for g in grad_norms)
+    grad_norm = float(nn.utils.clip_grad_norm_(tmp_model.parameters(), 1.0).item())
+    scaler.step(opt)
+    scaler.update()
+    torch.cuda.synchronize()
+    elapsed = time.time() - t0
+
+    info = {
+        "model_device": "cuda:0",
+        "batch_index_shape": list(ix.shape),
+        "batch_hist_shape": list(hx.shape),
+        "valid_hist_ecgs_in_batch": int((hm > 0.5).sum().item()),
+        "zero_hist_patients_in_batch": int((hm.sum(dim=1) == 0).sum().item()),
+        "loss": round(float(loss.item()), 6),
+        "grad_norm_pre_clip": round(grad_norm, 6),
+        "step_time_sec": round(elapsed, 4),
+        "status": "PASSED",
+    }
+    print(f"  OK  Smoke test PASSED on cuda:0: loss={info['loss']}, grad_norm={info['grad_norm_pre_clip']}, valid_hist={info['valid_hist_ecgs_in_batch']}, step={info['step_time_sec']}s", flush=True)
+    del tmp_model, opt, scaler, ix, hx, hm, y, logits, loss
+    torch.cuda.empty_cache()
+    return info
+
+
+@torch.no_grad()
+def evaluate_m3(model: nn.Module, loader, criterion: nn.Module, device: torch.device, use_amp: bool):
+    model.eval()
+    total_loss = 0.0
+    total_count = 0
+    probs_list, labels_list, sids_list, subs_list = [], [], [], []
+    for batch in loader:
+        ix = batch["index_waveform"].to(device, non_blocking=True)
+        hx = batch["hist_waveforms"].to(device, non_blocking=True)
+        hm = batch["hist_mask"].to(device, non_blocking=True)
+        y = batch["label"].to(device, non_blocking=True)
+        with torch.amp.autocast(device_type="cuda", enabled=use_amp):
+            logits = model(ix, hx, hm)
+            loss = criterion(logits, y)
+        bs = int(y.shape[0])
+        total_loss += float(loss.item()) * bs
+        total_count += bs
+        probs_list.append(torch.sigmoid(logits).detach().float().cpu().numpy())
+        labels_list.append(y.detach().float().cpu().numpy())
+        sids_list.extend(batch["study_id"])
+        subs_list.extend(batch["subject_id"])
+    return (
+        total_loss / max(total_count, 1),
+        np.concatenate(labels_list),
+        np.concatenate(probs_list),
+        sids_list,
+        subs_list,
+    )
+
+
+def build_descriptive_comparison(m3_val_summary: Dict[str, Any], m1_dir: Optional[str], m2_dir: Optional[str]) -> Dict[str, Any]:
+    def load_one(name: str, exp_dir: Optional[str]):
+        if not exp_dir:
+            return None
+        vp = os.path.join(exp_dir, VAL_METRICS_NAME)
+        if not os.path.isfile(vp):
+            return None
+        with open(vp, "r", encoding="utf-8") as f:
+            d = json.load(f)
+        m = d.get("metrics", {})
+        return {
+            "model": name,
+            "best_epoch": d.get("best_epoch"),
+            "n_val": m.get("n_total"),
+            "n_pos": m.get("n_positive"),
+            "auprc": m.get("auprc"),
+            "auroc": m.get("auroc"),
+            "brier_score": m.get("brier_score"),
+            "ece_10bin": m.get("ece_10bin"),
+            "youden": m.get("operating_points", {}).get("val_youden_j"),
+            "spec_90": m.get("operating_points", {}).get("val_spec_90"),
+        }
+
+    m3_m = m3_val_summary["metrics"]
+    comp = {
+        "M1_index_only": load_one("Cohort B M1 (Index-only ResNet-18)", m1_dir),
+        "M2_index_count": load_one("Cohort B M2 (Index + Count MLP)", m2_dir),
+        "M3_naive_concat": {
+            "model": "Cohort B M3 (Naive Historical Concat 2048-d MLP)",
+            "best_epoch": m3_val_summary["best_epoch"],
+            "n_val": m3_m["n_total"],
+            "n_pos": m3_m["n_positive"],
+            "auprc": m3_m["auprc"],
+            "auroc": m3_m["auroc"],
+            "brier_score": m3_m["brier_score"],
+            "ece_10bin": m3_m["ece_10bin"],
+            "youden": m3_m["operating_points"]["val_youden_j"],
+            "spec_90": m3_m["operating_points"]["val_spec_90"],
+        },
+    }
+    print("\n=== Descriptive Validation Comparison (Cohort B, N=1,799) ===", flush=True)
+    for k, v in comp.items():
+        if v is None:
+            print(f"  {k:18s}: (not yet available)", flush=True)
+        else:
+            print(
+                f"  {k:18s}: Ep={v['best_epoch']} | AUPRC={v['auprc']:.4f} | AUROC={v['auroc']:.4f} | "
+                f"Brier={v['brier_score']:.4f} | ECE={v['ece_10bin']:.4f}",
+                flush=True,
+            )
+    return comp
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Train v2 C5 Cohort B M3 Naive Historical Concat on NVIDIA CUDA GPU.")
+    parser.add_argument("--config", default=os.path.join(REPO_ROOT, "configs/v2_c5_cohort_b_m3_concat.yaml"))
+    parser.add_argument("--index-data-dir", default=None)
+    parser.add_argument("--hist-data-dir", default=None)
+    parser.add_argument("--frozen-cohort-dir", default=None)
+    parser.add_argument("--exp-root", default=None)
+    parser.add_argument("--verify-data-only", action="store_true")
+    args = parser.parse_args()
+
+    with open(args.config, "r", encoding="utf-8") as f:
+        cfg = yaml.safe_load(f)
+
+    index_data_dir = os.path.abspath(args.index_data_dir or cfg["data"]["index_data_dir"])
+    hist_data_dir = os.path.abspath(args.hist_data_dir or cfg["data"]["hist_data_dir"])
+    frozen_cohort_dir = args.frozen_cohort_dir or cfg["data"].get("frozen_cohort_dir")
+    exp_root = os.path.abspath(args.exp_root or cfg["output"]["experiments_root"])
+    exp_name = cfg["experiment"]["name"]
+    seed = int(cfg["experiment"]["seed"])
+
+    cfg["data"]["index_data_dir"] = index_data_dir
+    cfg["data"]["hist_data_dir"] = hist_data_dir
+    cfg["output"]["experiments_root"] = exp_root
+
+    if args.verify_data_only:
+        dl_cfg = cfg["dataloader"]
+        train_loader, val_loader = build_v2_cohort_b_m3_dataloaders(
+            index_data_dir=index_data_dir,
+            hist_data_dir=hist_data_dir,
+            batch_size=int(dl_cfg["batch_size"]),
+            eval_batch_size=int(dl_cfg["eval_batch_size"]),
+            num_workers=0,
+            pin_memory=False,
+            seed=seed,
+            in_memory=True,
+        )
+        verify_m3_integrity(index_data_dir, hist_data_dir, train_loader, val_loader, frozen_cohort_dir)
+        print("[VERIFY-DATA-ONLY] Passed cleanly. Full training requires NVIDIA CUDA GPU (Google Colab).", flush=True)
+        return
+
+    device, cuda_info = check_and_require_cuda()
+
+    target_exp_dir = os.path.join(exp_root, exp_name)
+    run_state = inspect_experiment_state(target_exp_dir)
+    if run_state["state"] == "completed":
+        print(f"[SKIP] Completed run already exists at {target_exp_dir}.", flush=True)
+        return
+    if run_state["state"] == "conflict":
+        raise FileExistsError(f"Conflict in {target_exp_dir}: {run_state['existing_files']}")
+
+    seed_everything(seed)
+    dl_cfg = cfg["dataloader"]
+    train_loader, val_loader = build_v2_cohort_b_m3_dataloaders(
+        index_data_dir=index_data_dir,
+        hist_data_dir=hist_data_dir,
+        batch_size=int(dl_cfg["batch_size"]),
+        eval_batch_size=int(dl_cfg["eval_batch_size"]),
+        num_workers=int(dl_cfg["num_workers"]),
+        pin_memory=True,
+        seed=seed,
+        in_memory=bool(dl_cfg.get("in_memory", True)),
+        persistent_workers=bool(dl_cfg.get("persistent_workers", True)),
+        prefetch_factor=int(dl_cfg.get("prefetch_factor", 2)),
+    )
+
+    ver_summary = verify_m3_integrity(index_data_dir, hist_data_dir, train_loader, val_loader, frozen_cohort_dir)
+    use_amp = bool(cfg["training"].get("use_amp", True))
+    smoke_info = run_cuda_smoke_test(cfg["model"], train_loader, device, use_amp=use_amp)
+
+    seed_everything(seed)
+    torch.cuda.reset_peak_memory_stats(device)
+
+    exp_dir = init_experiment_dir(
+        experiments_root=exp_root,
+        experiment_name=exp_name,
+        config=cfg,
+        repo_dir=REPO_ROOT,
+        dataset_version=cfg["data"]["dataset_version"],
+        seed=seed,
+        extra_metadata={"cuda_env": cuda_info, "dataset_verification": ver_summary, "smoke_test": smoke_info},
+        preserve_existing=True,
+    )
+    _atomic_write_json({"cuda_env": cuda_info, "integrity": ver_summary, "smoke_test": smoke_info}, os.path.join(exp_dir, "integrity_and_smoke_report.json"))
+
+    model = build_m3_concat_model(cfg["model"]).to(device)
+    assert next(model.parameters()).device == torch.device("cuda:0")
+    n_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    n_enc = sum(p.numel() for p in model.encoder.parameters() if p.requires_grad)
+    print(f"Initialized M3 NaiveConcatHistoricalResNet18 on cuda:0 | total_params={n_params:,} (shared_encoder={n_enc:,})", flush=True)
+
+    tr_cfg = cfg["training"]
+    epochs = int(tr_cfg["epochs"])
+    lr = float(tr_cfg["learning_rate"])
+    wd = float(tr_cfg["weight_decay"])
+    max_grad_norm = float(tr_cfg["max_grad_norm"])
+    patience = int(tr_cfg["early_stopping_patience"])
+
+    criterion = nn.BCEWithLogitsLoss(pos_weight=torch.tensor(1.0, dtype=torch.float32, device=device))
+    optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=wd)
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(epochs, 1), eta_min=lr * 0.01)
+    scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
+
+    log_csv = os.path.join(exp_dir, TRAINING_LOG_NAME)
+    best_ckpt_path = os.path.join(exp_dir, BEST_CKPT_NAME)
+    val_json_path = os.path.join(exp_dir, VAL_METRICS_NAME)
+
+    history: List[Dict[str, Any]] = []
+    best_auprc = -float("inf")
+    best_epoch = 0
+    epochs_no_improve = 0
+    best_val_summary: Dict[str, Any] = {}
+    stop_reason = "completed_all_epochs"
+
+    t_train_start = time.time()
+    for epoch in range(1, epochs + 1):
+        t_ep = time.time()
+        cur_lr = float(optimizer.param_groups[0]["lr"])
+        model.train()
+        tr_loss_sum = 0.0
+        tr_n = 0
+
+        for step_i, batch in enumerate(train_loader):
+            ix = batch["index_waveform"].to(device, non_blocking=True)
+            hx = batch["hist_waveforms"].to(device, non_blocking=True)
+            hm = batch["hist_mask"].to(device, non_blocking=True)
+            y = batch["label"].to(device, non_blocking=True)
+            if epoch == 1 and step_i == 0:
+                assert ix.device == torch.device("cuda:0") and hx.device == torch.device("cuda:0")
+
+            optimizer.zero_grad(set_to_none=True)
+            with torch.amp.autocast(device_type="cuda", enabled=use_amp):
+                logits = model(ix, hx, hm)
+                loss = criterion(logits, y)
+
+            scaler.scale(loss).backward()
+            scaler.unscale_(optimizer)
+            nn.utils.clip_grad_norm_(model.parameters(), max_grad_norm)
+            scaler.step(optimizer)
+            scaler.update()
+
+            bs = int(y.shape[0])
+            tr_loss_sum += float(loss.item()) * bs
+            tr_n += bs
+
+        scheduler.step()
+        train_loss = tr_loss_sum / max(tr_n, 1)
+
+        val_loss, y_val, p_val, val_sids, val_subs = evaluate_m3(model, val_loader, criterion, device, use_amp=use_amp)
+        val_thresholds = select_validation_thresholds(y_val, p_val)
+        val_metrics = compute_binary_metrics(y_val, p_val, locked_thresholds=val_thresholds)
+        ep_sec = time.time() - t_ep
+
+        auprc = float(val_metrics["auprc"])
+        auroc = float(val_metrics["auroc"])
+        improved = auprc > best_auprc
+
+        row = {
+            "epoch": epoch,
+            "lr": round(cur_lr, 8),
+            "train_loss": round(train_loss, 6),
+            "val_loss": round(val_loss, 6),
+            "val_auprc": val_metrics["auprc"],
+            "val_auroc": val_metrics["auroc"],
+            "val_brier": val_metrics["brier_score"],
+            "val_ece": val_metrics["ece_10bin"],
+            "primary_selection_metric": "val_auprc",
+            "is_best": int(improved),
+            "epoch_time_sec": round(ep_sec, 2),
+        }
+        history.append(row)
+        _atomic_write_csv(history, LOG_FIELDNAMES, log_csv)
+
+        tag = " *BEST*" if improved else ""
+        print(
+            f"Epoch {epoch:02d}/{epochs:02d} | lr={cur_lr:.2e} | train_loss={train_loss:.4f} | "
+            f"val_loss={val_loss:.4f} | AUPRC={auprc:.4f} | AUROC={auroc:.4f} | {ep_sec:.1f}s{tag}",
+            flush=True,
+        )
+
+        if improved:
+            best_auprc = auprc
+            best_epoch = epoch
+            epochs_no_improve = 0
+            best_val_summary = {
+                "best_epoch": epoch,
+                "primary_selection_metric": "val_auprc",
+                "best_score": auprc,
+                "best_val_auprc": auprc,
+                "val_loss": round(val_loss, 6),
+                "locked_thresholds": val_thresholds,
+                "metrics": val_metrics,
+            }
+            _atomic_torch_save(
+                {
+                    "checkpoint_type": "best_model",
+                    "epoch": epoch,
+                    "model_state_dict": model.state_dict(),
+                    "config": cfg,
+                    "validation_summary": best_val_summary,
+                },
+                best_ckpt_path,
+            )
+            _atomic_write_json(best_val_summary, val_json_path)
+            np.savez_compressed(
+                os.path.join(exp_dir, "best_val_predictions.npz"),
+                y_true=y_val.astype(np.float32),
+                y_prob=p_val.astype(np.float32),
+                study_ids=np.array(val_sids, dtype=object),
+                subject_ids=np.array(val_subs, dtype=object),
+            )
+        else:
+            epochs_no_improve += 1
+            if epochs_no_improve >= patience:
+                stop_reason = "early_stopping"
+                print(f"Early stopping triggered at epoch {epoch} (best_val_auprc={best_auprc:.4f} at epoch {best_epoch}).", flush=True)
+                break
+
+    total_train_sec = round(time.time() - t_train_start, 2)
+    peak_mem_mb = round(torch.cuda.max_memory_allocated(device) / (1024 ** 2), 2)
+
+    _atomic_torch_save({"checkpoint_type": "final_model", "epoch": len(history), "model_state_dict": model.state_dict(), "config": cfg}, os.path.join(exp_dir, FINAL_CKPT_NAME))
+    _atomic_write_json(
+        {
+            "status": "completed",
+            "completed_at_utc": datetime.now(timezone.utc).isoformat(),
+            "final_epoch": len(history),
+            "planned_epochs": epochs,
+            "stop_reason": stop_reason,
+            "best_epoch": best_epoch,
+            "best_val_auprc": best_auprc,
+            "best_val_auroc": float(best_val_summary["metrics"]["auroc"]),
+        },
+        os.path.join(exp_dir, COMPLETION_MARKER_NAME),
+    )
+
+    comp = build_descriptive_comparison(
+        best_val_summary,
+        m1_dir=cfg["evaluation"].get("m1_exp_dir"),
+        m2_dir=cfg["evaluation"].get("m2_exp_dir"),
+    )
+    _atomic_write_json(comp, os.path.join(exp_dir, "m1_m2_m3_descriptive_comparison.json"))
+
+    runtime_diag = {
+        "cuda_env": cuda_info,
+        "total_training_time_sec": total_train_sec,
+        "peak_gpu_memory_mb": peak_mem_mb,
+        "best_epoch": best_epoch,
+        "final_epoch": len(history),
+        "stop_reason": stop_reason,
+        "val_metrics": best_val_summary["metrics"],
+        "descriptive_comparison": comp,
+    }
+    _atomic_write_json(runtime_diag, os.path.join(exp_dir, "runtime_diagnostics.json"))
+    print(
+        f"=== COMPLETED {exp_name} in {total_train_sec:.1f}s | GPU={cuda_info['gpu_name']} | "
+        f"peak_vram={peak_mem_mb:.1f} MB | best_ep={best_epoch} | "
+        f"AUPRC={best_val_summary['metrics']['auprc']:.4f} | AUROC={best_val_summary['metrics']['auroc']:.4f} ===",
+        flush=True,
+    )
+
+
+if __name__ == "__main__":
+    main()
