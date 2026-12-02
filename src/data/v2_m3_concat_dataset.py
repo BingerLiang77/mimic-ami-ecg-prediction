@@ -80,6 +80,8 @@ class V2CohortBM3ConcatDataset(Dataset):
         self._hist_hf: Optional[h5py.File] = None
         self._idx_waveforms_mem: Optional[np.ndarray] = None
         self._hist_waveforms_mem: Optional[np.ndarray] = None
+        self._idx_mmap_path: Optional[str] = None
+        self._hist_mmap_path: Optional[str] = None
 
         # 1. Load index split filtered to in_cohort_B == 1
         with h5py.File(self.idx_h5_path, "r") as hf:
@@ -180,6 +182,75 @@ class V2CohortBM3ConcatDataset(Dataset):
             expected_mask = [0.0] * (self.max_history - k) + [1.0] * k
             assert self.slot_masks[i].tolist() == expected_mask, f"Mask error for patient idx {i}: {self.slot_masks[i]}"
 
+        # 3. When in_memory=False, build a one-time uncompressed .npy mmap cache on local SSD
+        #    so random __getitem__ reads have ZERO gzip chunk decompression overhead and <0.5 GB RAM.
+        if not self.in_memory:
+            self._prepare_mmap_caches()
+
+    def _prepare_mmap_caches(self) -> None:
+        cache_dir = os.environ.get("ECG_MMAP_CACHE_DIR", "/tmp/v2_m3_mmap_cache")
+        os.makedirs(cache_dir, exist_ok=True)
+        idx_npy = os.path.join(cache_dir, f"{self.split}_index_cohortB.npy")
+        hist_npy = os.path.join(cache_dir, f"{self.split}_hist_cohortB.npy")
+
+        # Compact unique historical h5 indices actually used by Cohort B in this split
+        used_hist_mask = self.slot_h5_indices >= 0
+        unique_hist_h5 = np.unique(self.slot_h5_indices[used_hist_mask])
+        old_to_compact = {int(old_i): new_i for new_i, old_i in enumerate(unique_hist_h5.tolist())}
+        compact_slots = np.full_like(self.slot_h5_indices, -1)
+        for i in range(self.slot_h5_indices.shape[0]):
+            for s in range(self.max_history):
+                old_i = int(self.slot_h5_indices[i, s])
+                if old_i >= 0:
+                    compact_slots[i, s] = old_to_compact[old_i]
+        self.slot_h5_indices = compact_slots
+
+        n_idx = len(self.idx_h5_indices)
+        if not (os.path.isfile(idx_npy) and os.path.getsize(idx_npy) > n_idx * 12 * 5000 * 4):
+            print(f"[MMAP CACHE] Streaming {self.split} Cohort B index ECGs ({n_idx:,}) to uncompressed SSD cache ...", flush=True)
+            tmp_idx = idx_npy + ".tmp.npy"
+            mm = np.lib.format.open_memmap(tmp_idx, mode="w+", dtype=np.float32, shape=(n_idx, 12, 5000))
+            with h5py.File(self.idx_h5_path, "r") as hf:
+                ds = hf["waveforms"]
+                # Stream sequentially through HDF5 chunks (512 rows) and pick selected indices
+                sel_pos = {int(h_i): out_i for out_i, h_i in enumerate(self.idx_h5_indices.tolist())}
+                total_h5 = ds.shape[0]
+                for c0 in range(0, total_h5, 512):
+                    c1 = min(c0 + 512, total_h5)
+                    chunk = ds[c0:c1]
+                    for local_i, h_i in enumerate(range(c0, c1)):
+                        out_i = sel_pos.get(h_i)
+                        if out_i is not None:
+                            mm[out_i] = chunk[local_i]
+            mm.flush()
+            del mm
+            os.replace(tmp_idx, idx_npy)
+
+        n_hist = len(unique_hist_h5)
+        if not (os.path.isfile(hist_npy) and os.path.getsize(hist_npy) > n_hist * 12 * 5000 * 4):
+            print(f"[MMAP CACHE] Streaming {self.split} Cohort B historical ECGs ({n_hist:,}) to uncompressed SSD cache ...", flush=True)
+            tmp_hist = hist_npy + ".tmp.npy"
+            mm_h = np.lib.format.open_memmap(tmp_hist, mode="w+", dtype=np.float32, shape=(n_hist, 12, 5000))
+            with h5py.File(self.hist_h5_path, "r") as hf_h:
+                ds_h = hf_h["waveforms"]
+                total_h5 = ds_h.shape[0]
+                for c0 in range(0, total_h5, 512):
+                    c1 = min(c0 + 512, total_h5)
+                    chunk = ds_h[c0:c1]
+                    for local_i, h_i in enumerate(range(c0, c1)):
+                        out_i = old_to_compact.get(h_i)
+                        if out_i is not None:
+                            mm_h[out_i] = chunk[local_i]
+            mm_h.flush()
+            del mm_h
+            os.replace(tmp_hist, hist_npy)
+
+        self._idx_mmap_path = idx_npy
+        self._hist_mmap_path = hist_npy
+        self._idx_waveforms_mem = np.load(idx_npy, mmap_mode="r")
+        self._hist_waveforms_mem = np.load(hist_npy, mmap_mode="r")
+        print(f"[MMAP CACHE] Ready ({self.split}): index={self._idx_waveforms_mem.shape}, hist={self._hist_waveforms_mem.shape}", flush=True)
+
     def _ensure_open(self) -> Tuple[h5py.File, h5py.File]:
         if self._idx_hf is None:
             self._idx_hf = h5py.File(self.idx_h5_path, "r", rdcc_nbytes=64 * 1024 * 1024)
@@ -229,7 +300,7 @@ class V2CohortBM3ConcatDataset(Dataset):
                     hist_sigs[s] = hist_hf["waveforms"][h_i]
 
         return {
-            "index_waveform": torch.from_numpy(np.ascontiguousarray(idx_sig, dtype=np.float32)),
+            "index_waveform": torch.from_numpy(np.array(idx_sig, dtype=np.float32, copy=True)),
             "hist_waveforms": torch.from_numpy(hist_sigs),
             "hist_mask": torch.from_numpy(self.slot_masks[idx].copy()),
             "n_history": int(self.n_history_per_patient[idx]),
