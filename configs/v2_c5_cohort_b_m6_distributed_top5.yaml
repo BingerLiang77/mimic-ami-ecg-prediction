@@ -1,0 +1,58 @@
+# v2 C5 Cohort B — M6 Temporally Distributed Top-5 Historical ECG Cross-Attention
+# Frozen M1 Epoch 5 ResNet-18 encoder (eval + frozen BN throughout); M4-R1 Cross-Attention head.
+# Strictly runs on Google Colab NVIDIA CUDA GPU (Tesla T4). Never falls back to CPU/MPS.
+
+experiment:
+  name: "v2_c5_cohort_b_m6_temporally_distributed_top5_model"
+  seed: 42
+  notes: "v2 C5 Cohort B M6: Temporally Distributed Top-5 [Latest, 30, 90, 180, 300] historical ECGs with frozen M1 Ep5 ResNet-18 encoder + M4-R1 Cross-Attention (4-head, log1p time MLP, H0 exact zero bypass). No Stage 2 unfreezing; no count feature; zero Test access."
+
+runtime:
+  require_cuda: true
+  embedding_extract_batch_size: 256
+  num_workers: 2
+
+data:
+  cohort_flag: "in_cohort_B"
+  max_history: 5
+  index_data_dir: "/content/data/v2_waveform_preprocessed"
+  m6_data_dir: "/content/data/v2_c5_cohort_b_m6_temporally_distributed_top5"
+  audit_counts_csv: "/content/drive/MyDrive/mimic_ami_ecg/v2_experiments/v2_c5_cohort_b_unlimited_history_audit/unlimited_history_patient_counts.csv"
+  m1_ckpt: "/content/drive/MyDrive/mimic_ami_ecg/v2_experiments/v2_c5_cohort_b_resnet18/best_model.pt"
+  expected_m1_best_epoch: 5
+  expected_m1_ckpt_sha256: "cbdc8a118d46f3c3e71dd6c9844659a54d321e8a18dff8689bee085d5a010cb5"
+
+model:
+  architecture: "m6_temporally_distributed_top5_cross_attention"
+  embed_dim: 512
+  time_hidden_dim: 128
+  attn_num_heads: 4
+  attn_dropout: 0.1
+  classifier_hidden_dim: 256
+  classifier_dropout: 0.3
+
+training:
+  epochs: 30
+  stage1_constant_epochs: 3
+  learning_rate: 0.0003
+  eta_min: 0.000003
+  weight_decay: 0.0001
+  batch_size: 64
+  eval_batch_size: 128
+  max_grad_norm: 1.0
+  use_amp: true
+  pos_weight: 1.0
+  primary_selection_metric: "val_auprc"
+  early_stopping_patience: 7
+
+evaluation:
+  run_test_after_training: false
+  bootstrap_n: 2000
+  bootstrap_seed: 42
+  m1_exp_dir: "/content/drive/MyDrive/mimic_ami_ecg/v2_experiments/v2_c5_cohort_b_resnet18"
+  m1_mlp_exp_dir: "/content/drive/MyDrive/mimic_ami_ecg/v2_experiments/v2_c5_cohort_b_m1_mlp_control"
+  m4_r1_exp_dir: "/content/drive/MyDrive/mimic_ami_ecg/v2_experiments/v2_c5_cohort_b_m4_r1_corrected"
+  m5_exp_dir: "/content/drive/MyDrive/mimic_ami_ecg/v2_experiments/v2_c5_cohort_b_m5_unlimited_history"
+
+output:
+  experiments_root: "/content/drive/MyDrive/mimic_ami_ecg/v2_experiments"
