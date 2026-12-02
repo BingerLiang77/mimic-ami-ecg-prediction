@@ -1,0 +1,71 @@
+# v2 C5 Cohort B — M4-R1 Corrected Historical ECG Cross-Attention
+# Initializes ResNet-18 encoder from Cohort B M1 best_model.pt (Epoch 5); random fusion/time/classifier.
+# Strictly runs on NVIDIA CUDA GPU (Google Colab). Never falls back to CPU or MPS.
+
+experiment:
+  name: "v2_c5_cohort_b_m4_r1_corrected"
+  seed: 42
+  notes: "v2 C5 Cohort B M4-R1: M1-initialized (Ep 5) Shared 1D ResNet-18 + log1p(days) MLP + 4-head Cross-Attention + Two-Stage (S1 3ep frozen encoder 3e-4; S2 enc 3e-5 / fusion 1e-4). No count feature."
+
+runtime:
+  require_cuda: true
+
+data:
+  dataset_version: "v2_waveform_preprocessed + v2_historical_waveforms_top3"
+  cohort_flag: "in_cohort_B"
+  index_data_dir: "/content/data/v2_waveform_preprocessed"
+  hist_data_dir: "/content/data/v2_historical_waveforms_top3"
+  frozen_cohort_dir: "/content/drive/MyDrive/mimic_ami_ecg/datasets/v2_cohort_c5_90d"
+  n_leads: 12
+  fs_hz: 500
+  seq_len: 5000
+  max_history: 3
+  history_order: "old_to_new_right_aligned"
+  normalize: "none"
+
+dataloader:
+  batch_size: 64
+  eval_batch_size: 128
+  num_workers: 2
+  pin_memory: true
+  in_memory: false
+  persistent_workers: true
+  prefetch_factor: 2
+
+model:
+  architecture: "historical_cross_attention_resnet18"
+  in_channels: 12
+  base_filters: 64
+  kernel_size: 7
+  time_hidden_dim: 128
+  attn_num_heads: 4
+  attn_dropout: 0.1
+  classifier_hidden_dim: 256
+  classifier_dropout: 0.3
+  init_encoder_from_m1_ckpt: "/content/drive/MyDrive/mimic_ami_ecg/v2_experiments/v2_c5_cohort_b_resnet18/best_model.pt"
+  expected_m1_best_epoch: 5
+
+training:
+  epochs: 30
+  stage1_epochs: 3
+  stage1_lr: 0.0003
+  stage2_encoder_lr: 0.00003
+  stage2_fusion_lr: 0.0001
+  weight_decay: 0.0001
+  max_grad_norm: 1.0
+  use_amp: true
+  pos_weight_mode: "none"       # explicit pos_weight = 1.0
+  primary_selection_metric: "val_auprc"
+  early_stopping_patience: 7
+
+evaluation:
+  run_test_after_training: false
+  bootstrap_n: 2000
+  bootstrap_seed: 42
+  m1_exp_dir: "/content/drive/MyDrive/mimic_ami_ecg/v2_experiments/v2_c5_cohort_b_resnet18"
+  m2_exp_dir: "/content/drive/MyDrive/mimic_ami_ecg/v2_experiments/v2_c5_cohort_b_m2_index_count"
+  m3_exp_dir: "/content/drive/MyDrive/mimic_ami_ecg/v2_experiments/v2_c5_cohort_b_m3_concat"
+  m4_prev_exp_dir: "/content/drive/MyDrive/mimic_ami_ecg/v2_experiments/v2_c5_cohort_b_m4_cross_attention"
+
+output:
+  experiments_root: "/content/drive/MyDrive/mimic_ami_ecg/v2_experiments"
