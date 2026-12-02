@@ -299,9 +299,11 @@ class V2CohortBM3ConcatDataset(Dataset):
                     _, hist_hf = self._ensure_open()
                     hist_sigs[s] = hist_hf["waveforms"][h_i]
 
+        hist_days = np.nan_to_num(self.slot_days_before[idx], nan=0.0).astype(np.float32)
         return {
             "index_waveform": torch.from_numpy(np.array(idx_sig, dtype=np.float32, copy=True)),
             "hist_waveforms": torch.from_numpy(hist_sigs),
+            "hist_days": torch.from_numpy(hist_days),
             "hist_mask": torch.from_numpy(self.slot_masks[idx].copy()),
             "n_history": int(self.n_history_per_patient[idx]),
             "label": torch.tensor(float(self.labels[idx]), dtype=torch.float32),
