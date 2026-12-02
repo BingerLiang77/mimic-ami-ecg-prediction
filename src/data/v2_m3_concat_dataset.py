@@ -182,9 +182,9 @@ class V2CohortBM3ConcatDataset(Dataset):
 
     def _ensure_open(self) -> Tuple[h5py.File, h5py.File]:
         if self._idx_hf is None:
-            self._idx_hf = h5py.File(self.idx_h5_path, "r")
+            self._idx_hf = h5py.File(self.idx_h5_path, "r", rdcc_nbytes=64 * 1024 * 1024)
         if self._hist_hf is None:
-            self._hist_hf = h5py.File(self.hist_h5_path, "r")
+            self._hist_hf = h5py.File(self.hist_h5_path, "r", rdcc_nbytes=64 * 1024 * 1024)
         return self._idx_hf, self._hist_hf
 
     def close(self) -> None:

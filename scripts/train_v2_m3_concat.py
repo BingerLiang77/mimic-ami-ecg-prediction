@@ -382,7 +382,7 @@ def main() -> None:
             num_workers=0,
             pin_memory=False,
             seed=seed,
-            in_memory=True,
+            in_memory=False,
         )
         verify_m3_integrity(index_data_dir, hist_data_dir, train_loader, val_loader, frozen_cohort_dir)
         print("[VERIFY-DATA-ONLY] Passed cleanly. Full training requires NVIDIA CUDA GPU (Google Colab).", flush=True)
@@ -400,6 +400,8 @@ def main() -> None:
 
     seed_everything(seed)
     dl_cfg = cfg["dataloader"]
+    in_mem = bool(dl_cfg.get("in_memory", False))
+    print(f"[DATA] Building Cohort B M3 DataLoaders (in_memory={in_mem}, workers={dl_cfg['num_workers']}) ...", flush=True)
     train_loader, val_loader = build_v2_cohort_b_m3_dataloaders(
         index_data_dir=index_data_dir,
         hist_data_dir=hist_data_dir,
@@ -408,7 +410,7 @@ def main() -> None:
         num_workers=int(dl_cfg["num_workers"]),
         pin_memory=True,
         seed=seed,
-        in_memory=bool(dl_cfg.get("in_memory", True)),
+        in_memory=in_mem,
         persistent_workers=bool(dl_cfg.get("persistent_workers", True)),
         prefetch_factor=int(dl_cfg.get("prefetch_factor", 2)),
     )
