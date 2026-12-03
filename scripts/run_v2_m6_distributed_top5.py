@@ -839,7 +839,7 @@ def main() -> None:
             "epoch_time_sec": round(ep_sec, 2),
         }
         history.append(row)
-        _atomic_write_csv(history, log_csv, fieldnames=list(row.keys()))
+        _atomic_write_csv(history, list(row.keys()), log_csv)
 
         if improved:
             best_auprc = auprc
