@@ -1,0 +1,55 @@
+# v2 C5 Cohort B — Frozen ECGFounder + MLP (Index-ECG Only)
+# Reuses audited models/ecgfounder/* and exact M1-MLP head & training protocol.
+# Strictly runs on Google Colab NVIDIA CUDA GPU (Tesla T4). Never falls back to CPU/MPS.
+
+experiment:
+  name: "v2_c5_cohort_b_ecgfounder_frozen_mlp"
+  seed: 42
+  notes: "v2 C5 Cohort B Index-Only: Frozen HEEDB 12-lead ECGFounder backbone (1024-d GAP) + trainable 2-layer MLP matching M1-MLP Control (Linear(1024,256)->ReLU->Dropout(0.3)->Linear(256,1)). Zero historical ECGs, zero Test access."
+
+runtime:
+  require_cuda: true
+  preprocess_workers: 2
+  embedding_extract_batch_size: 64
+  num_workers: 2
+
+data:
+  dataset_version: "v2_waveform_preprocessed"
+  cohort_flag: "in_cohort_B"
+  index_data_dir: "/content/data/v2_waveform_preprocessed"
+  frozen_cohort_dir: "/content/drive/MyDrive/mimic_ami_ecg/datasets/v2_cohort_c5_90d"
+  preprocessed_ssd_cache_dir: "/content/cache/ecgfounder_preprocessed_cohort_b"
+  pretrained_ckpt: "/content/data/pretrained/12_lead_ECGFounder.pth"
+  expected_ckpt_sha256: "ee199f3781f4ae1f732973267f003da0a759ea12bddb0dd28a77faa60aca7997"
+
+model:
+  architecture: "ecgfounder_frozen_mlp"
+  mode: "frozen_backbone"
+  embedding_dim: 1024
+  mlp_hidden_dim: 256
+  mlp_dropout: 0.3
+
+training:
+  epochs: 30
+  stage1_constant_epochs: 3
+  learning_rate: 0.0003
+  eta_min: 0.000003
+  weight_decay: 0.0001
+  batch_size: 64
+  eval_batch_size: 128
+  max_grad_norm: 1.0
+  use_amp: true
+  pos_weight: 1.0
+  primary_selection_metric: "val_auprc"
+  early_stopping_patience: 7
+  save_checkpoint_every_epochs: 5
+
+evaluation:
+  run_test_after_training: false
+  bootstrap_n: 2000
+  bootstrap_seed: 42
+  m1_exp_dir: "/content/drive/MyDrive/mimic_ami_ecg/v2_experiments/v2_c5_cohort_b_resnet18"
+  m1_mlp_exp_dir: "/content/drive/MyDrive/mimic_ami_ecg/v2_experiments/v2_c5_cohort_b_m1_mlp_control"
+
+output:
+  experiments_root: "/content/drive/MyDrive/mimic_ami_ecg/v2_experiments"
