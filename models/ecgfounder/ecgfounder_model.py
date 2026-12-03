@@ -460,14 +460,32 @@ class ECGFounderAMIMLPModel(nn.Module):
             return False
         return (".bn1." in name) or (".bn2." in name) or (".bn3." in name) or name.startswith("first_bn.")
 
+    @staticmethod
+    def _is_stage5_or_stage6_param(name: str) -> bool:
+        return name.startswith("stage_list.5.") or name.startswith("stage_list.6.")
+
     def set_mode(self, mode: str) -> None:
-        if mode not in ("frozen_backbone", "full_finetune"):
-            raise ValueError(f"Unsupported mode '{mode}'. Choose 'frozen_backbone' or 'full_finetune'.")
+        if mode not in ("frozen_backbone", "partial_stage56", "full_finetune"):
+            raise ValueError(
+                f"Unsupported mode '{mode}'. Choose 'frozen_backbone', 'partial_stage56', or 'full_finetune'."
+            )
         self.mode = mode
         if mode == "frozen_backbone":
             for p in self.backbone.parameters():
                 p.requires_grad = False
             self.backbone.eval()
+            for p in self.mlp_head.parameters():
+                p.requires_grad = True
+        elif mode == "partial_stage56":
+            for name, p in self.backbone.named_parameters():
+                is_target = self._is_stage5_or_stage6_param(name)
+                is_unused_bn = self._is_unused_bn_param(name, self.backbone.use_bn)
+                p.requires_grad = bool(is_target and not is_unused_bn)
+            # Keep lower frozen backbone in eval()
+            self.backbone.first_conv.eval()
+            self.backbone.first_bn.eval()
+            for idx in range(5):
+                self.backbone.stage_list[idx].eval()
             for p in self.mlp_head.parameters():
                 p.requires_grad = True
         else:
@@ -481,6 +499,12 @@ class ECGFounderAMIMLPModel(nn.Module):
         if self.mode == "frozen_backbone":
             # Strictly keep frozen backbone in eval() even when model.train() is called
             self.backbone.eval()
+        elif self.mode == "partial_stage56":
+            # Strictly keep frozen lower backbone (first_conv + stage_0..4) in eval()
+            self.backbone.first_conv.eval()
+            self.backbone.first_bn.eval()
+            for idx in range(5):
+                self.backbone.stage_list[idx].eval()
         return self
 
     def parameter_summary(self) -> Dict[str, int]:
