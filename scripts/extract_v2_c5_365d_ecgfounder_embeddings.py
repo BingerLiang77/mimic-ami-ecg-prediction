@@ -43,7 +43,7 @@ from models.ecgfounder.ecgfounder_checkpoint import (
     EXPECTED_12LEAD_CHECKPOINT_SHA256,
     load_ecgfounder_pretrained_backbone,
 )
-from models.ecgfounder.ecgfounder_model import ECGFOUNDER_12LEAD_CONFIG
+from models.ecgfounder.ecgfounder_model import ECGFounderAMIBinaryModel
 
 
 def sha256_file(path: str) -> str:
@@ -119,12 +119,13 @@ def main() -> None:
         f"Checkpoint SHA-256 mismatch! got={ckpt_sha}, expected={EXPECTED_12LEAD_CHECKPOINT_SHA256}"
     )
 
-    backbone, load_meta = load_ecgfounder_pretrained_backbone(
-        checkpoint_path=args.checkpoint,
+    wrapper_model = ECGFounderAMIBinaryModel(mode="linear_probe")
+    load_meta = load_ecgfounder_pretrained_backbone(
+        model=wrapper_model,
+        ckpt_path=args.checkpoint,
         verify_sha256=True,
-        strict_backbone=True,
     )
-    backbone = backbone.to(device)
+    backbone = wrapper_model.backbone.to(device)
     backbone.eval()
     for p in backbone.parameters():
         p.requires_grad = False
@@ -136,7 +137,7 @@ def main() -> None:
 
     # Verify exact 1024-d output dimension on dummy input
     with torch.inference_mode():
-        dummy_out = backbone.extract_features(torch.zeros((2, 12, 5000), dtype=torch.float32, device=device))
+        dummy_out = backbone(torch.zeros((2, 12, 5000), dtype=torch.float32, device=device))
     assert tuple(dummy_out.shape) == (2, 1024), f"Expected (2, 1024), got {tuple(dummy_out.shape)}"
     log(f"Frozen ECGFounder verified: sha256={ckpt_sha}, params={n_enc_params:,}, out_dim=1024, eval=True, requires_grad=False")
 
@@ -171,7 +172,7 @@ def main() -> None:
                     end = min(start + args.batch_size, n_sp)
                     xb = torch.from_numpy(wf_ds[start:end]).to(device, non_blocking=True)
                     with torch.amp.autocast(device_type="cuda", dtype=torch.float16):
-                        fb = backbone.extract_features(xb)
+                        fb = backbone(xb)
                     embs[start:end] = fb.float().cpu().numpy()
 
         sp_sec = time.time() - t_sp
